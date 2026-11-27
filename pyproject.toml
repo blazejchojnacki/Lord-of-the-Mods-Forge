@@ -13,15 +13,42 @@ build-backend = "setuptools.build_meta"
 name = "lotm-forge"
 version = "0.1.0"
 description = "Desktop modding workbench for Battle for Middle-Earth powered by Lord of the Mods (lotm)."
+readme = "README.md"
 requires-python = ">=3.12"
 license = "GPL-3.0-or-later"
 authors = [
     { name = "Błażej Chojnacki", email = "blazej.chojnacki@outlook.com" },
 ]
+keywords = [
+    "bfme",
+    "big4",
+    "modding",
+    "pyside6",
+    "qt",
+    "sage",
+    "lotm",
+]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: Developers",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Games/Entertainment",
+    "Topic :: System :: Archiving",
+    "Typing :: Typed",
+]
 dependencies = [
-    "lotm>=0.6.0",
+    "lord-of-the-mods>=0.6.0",
     "PySide6-Essentials>=6.8.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge"
+Repository = "https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge"
+Issues = "https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/issues"
 
 [project.optional-dependencies]
 dev = [

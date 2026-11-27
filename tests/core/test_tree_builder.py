@@ -108,10 +108,14 @@ def test_build_archive_tree_handles_empty_segment_entry_safely() -> None:
     _assert_tree_invariants(root)
 
 
+def test_iter_node_files_skips_file_node_without_entry() -> None:
+    orphan = TreeNode(name="ghost.ini", virtual_path="ghost.ini", is_dir=False)
+    assert list(iter_node_files(orphan)) == []
+
+
 def _assert_tree_invariants(node: TreeNode) -> None:
     """Verify parent back-references and cached row indices across the whole tree."""
     for idx, child in enumerate(node.children):
         assert child.parent is node
         assert child.row == idx
         _assert_tree_invariants(child)
-        

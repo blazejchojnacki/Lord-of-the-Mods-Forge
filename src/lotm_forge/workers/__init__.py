@@ -1,0 +1,58 @@
+"""
+@file src/lotm_forge/workers/__init__.py
+@brief Background worker infrastructure and archive QRunnable jobs.
+
+Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
+Part of the Lord of the Mods Forge (lotm-forge) project.
+SPDX-License-Identifier: GPL-3.0-or-later
+"""
+
+from __future__ import annotations
+
+from .archive_jobs import (
+    ExtractableArchiveSession,
+    ExtractArchiveJob,
+    ExtractArchiveResult,
+    ExtractEntryJob,
+    ExtractEntryResult,
+    OpenArchiveJob,
+    OpenArchiveResult,
+    PackCallable,
+    PackDirectoryJob,
+    PackDirectoryResult,
+    ReadPreviewJob,
+    ReadPreviewResult,
+    SessionFactory,
+)
+from .job_manager import (
+    DEFAULT_PROGRESS_INTERVAL_SEC,
+    BaseJob,
+    CancelToken,
+    JobHandle,
+    JobManager,
+    JobSignals,
+    ProgressThrottler,
+)
+
+__all__ = [
+    "DEFAULT_PROGRESS_INTERVAL_SEC",
+    "BaseJob",
+    "CancelToken",
+    "ExtractArchiveJob",
+    "ExtractArchiveResult",
+    "ExtractEntryJob",
+    "ExtractEntryResult",
+    "ExtractableArchiveSession",
+    "JobHandle",
+    "JobManager",
+    "JobSignals",
+    "OpenArchiveJob",
+    "OpenArchiveResult",
+    "PackCallable",
+    "PackDirectoryJob",
+    "PackDirectoryResult",
+    "ProgressThrottler",
+    "ReadPreviewJob",
+    "ReadPreviewResult",
+    "SessionFactory",
+]

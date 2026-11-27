@@ -415,10 +415,11 @@ class ArchiveFilterProxyModel(QSortFilterProxyModel):
         normalized = cleaned.replace("/", "\\").lower()
         if normalized == self._normalized_query and cleaned == self._raw_query:
             return
+        self.beginFilterChange()
         self._raw_query = cleaned
         self._normalized_query = normalized
         self._is_glob = any(ch in normalized for ch in _GLOB_CHARS)
-        self.invalidateFilter()
+        self.endFilterChange(QSortFilterProxyModel.Direction.Rows)
 
     def source_node_from_proxy_index(
         self,

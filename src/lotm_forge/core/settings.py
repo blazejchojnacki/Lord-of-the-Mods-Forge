@@ -1,0 +1,307 @@
+"""
+@file src/lotm_forge/core/settings.py
+@brief Persistent Windows application paths and typed JSON user settings.
+
+Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
+Part of the Lord of the Mods Forge (lotm-forge) project.
+SPDX-License-Identifier: GPL-3.0-or-later
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import tempfile
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from lotm_forge import APP_SHORT_NAME
+
+from .errors import SettingsError
+
+logger = logging.getLogger("lotm_forge.core.settings")
+
+MAX_RECENT_FILES = 10
+DEFAULT_PREVIEW_MAX_TEXT_BYTES = 1_048_576  # 1 MiB
+DEFAULT_PREVIEW_MAX_HEX_BYTES = 4_096  # 4 KiB
+_VALID_THEMES = frozenset({"dark", "light"})
+
+
+def get_app_data_dir() -> Path:
+    """
+    Resolve the per-user application data directory for Lord of the Mods Forge.
+
+    Returns
+    -------
+    pathlib.Path
+        Directory under ``%APPDATA%\\lotm-forge`` on Windows, or a user-home
+        fallback when ``APPDATA`` is not defined.
+
+    Examples
+    --------
+    >>> get_app_data_dir().name
+    'lotm-forge'
+    """
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        return Path(appdata) / APP_SHORT_NAME
+    return Path.home() / "AppData" / "Roaming" / APP_SHORT_NAME
+
+
+def get_logs_dir(app_data_dir: Path | None = None) -> Path:
+    """
+    Resolve the directory used for runtime and crash log files.
+
+    Parameters
+    ----------
+    app_data_dir : pathlib.Path | None, default=None
+        Optional base application data directory override.
+
+    Returns
+    -------
+    pathlib.Path
+        Path to the ``logs`` subdirectory.
+    """
+    base = app_data_dir if app_data_dir is not None else get_app_data_dir()
+    return base / "logs"
+
+
+@dataclass(slots=True)
+class AppSettings:
+    """
+    Typed user configuration persisted between sessions.
+
+    Attributes
+    ----------
+    recent_files : list[str]
+        Recently opened archive paths ordered from most to least recent.
+    last_open_dir : str
+        Last directory used in the Open Archive dialog.
+    last_extract_dir : str
+        Last destination directory used for extraction.
+    last_pack_source_dir : str
+        Last source directory chosen in Pack Directory.
+    last_pack_output_dir : str
+        Last output directory chosen for packed ``.big`` archives.
+    theme : str
+        UI theme identifier (``"dark"`` or ``"light"``).
+    window_geometry_b64 : str
+        Base64-encoded main window geometry snapshot.
+    window_state_b64 : str
+        Base64-encoded main window dock and toolbar state snapshot.
+    preview_max_text_bytes : int
+        Maximum byte slice loaded into memory for text previews.
+    preview_max_hex_bytes : int
+        Maximum byte slice loaded into memory for binary hex previews.
+    """
+
+    recent_files: list[str] = field(default_factory=list)
+    last_open_dir: str = ""
+    last_extract_dir: str = ""
+    last_pack_source_dir: str = ""
+    last_pack_output_dir: str = ""
+    theme: str = "dark"
+    window_geometry_b64: str = ""
+    window_state_b64: str = ""
+    preview_max_text_bytes: int = DEFAULT_PREVIEW_MAX_TEXT_BYTES
+    preview_max_hex_bytes: int = DEFAULT_PREVIEW_MAX_HEX_BYTES
+
+    def add_recent_file(self, file_path: str | os.PathLike[str]) -> None:
+        """
+        Insert a file path at the front of the recent-files list.
+
+        Deduplicates existing entries using platform path case normalization and
+        caps the list length at `MAX_RECENT_FILES`.
+
+        Parameters
+        ----------
+        file_path : str | os.PathLike[str]
+            Path to the archive file that was opened.
+        """
+        normalized = str(Path(file_path))
+        key = os.path.normcase(normalized)
+        filtered = [p for p in self.recent_files if os.path.normcase(p) != key]
+        self.recent_files = [normalized, *filtered][:MAX_RECENT_FILES]
+
+    def remove_recent_file(self, file_path: str | os.PathLike[str]) -> None:
+        """
+        Remove a path from the recent-files list if present.
+
+        Parameters
+        ----------
+        file_path : str | os.PathLike[str]
+            Path to remove from the list.
+        """
+        key = os.path.normcase(str(Path(file_path)))
+        self.recent_files = [p for p in self.recent_files if os.path.normcase(p) != key]
+
+
+def _coerce_str(payload: dict[str, object], key: str, default: str) -> str:
+    """Return a string field from a decoded JSON object or fall back to default."""
+    value = payload.get(key)
+    return value if isinstance(value, str) else default
+
+
+def _coerce_positive_int(payload: dict[str, object], key: str, default: int) -> int:
+    """Return a strictly positive integer field from JSON or fall back to default."""
+    value = payload.get(key)
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return default
+
+
+def _coerce_recent_files(payload: dict[str, object]) -> list[str]:
+    """Validate, deduplicate, and cap the recent_files list from JSON."""
+    raw = payload.get("recent_files")
+    if not isinstance(raw, list):
+        return []
+
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            continue
+        key = os.path.normcase(item)
+        if key not in seen:
+            seen.add(key)
+            result.append(item)
+            if len(result) >= MAX_RECENT_FILES:
+                break
+    return result
+
+
+class SettingsStore:
+    """
+    Atomic JSON persistence store for `AppSettings`.
+
+    Parameters
+    ----------
+    config_path : pathlib.Path | None, default=None
+        Explicit path to ``settings.json``. When ``None``, defaults to
+        ``get_app_data_dir() / "settings.json"``.
+    """
+
+    def __init__(self, config_path: Path | None = None) -> None:
+        self._config_path = (
+            config_path
+            if config_path is not None
+            else get_app_data_dir() / "settings.json"
+        )
+
+    @property
+    def config_path(self) -> Path:
+        """Path to the backing JSON configuration file."""
+        return self._config_path
+
+    def load(self) -> AppSettings:
+        """
+        Load settings from disk, falling back to defaults if missing or corrupt.
+
+        Returns
+        -------
+        AppSettings
+            Validated settings instance.
+        """
+        if not self._config_path.is_file():
+            return AppSettings()
+
+        try:
+            raw_text = self._config_path.read_text(encoding="utf-8")
+            decoded: object = json.loads(raw_text)
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning(
+                "Could not load settings from %s (%s); using defaults.",
+                self._config_path,
+                exc,
+            )
+            return AppSettings()
+
+        if not isinstance(decoded, dict):
+            logger.warning(
+                "Settings file %s did not contain a JSON object; using defaults.",
+                self._config_path,
+            )
+            return AppSettings()
+
+        payload: dict[str, object] = {str(k): v for k, v in decoded.items()}
+        theme = _coerce_str(payload, "theme", "dark")
+        if theme not in _VALID_THEMES:
+            theme = "dark"
+
+        return AppSettings(
+            recent_files=_coerce_recent_files(payload),
+            last_open_dir=_coerce_str(payload, "last_open_dir", ""),
+            last_extract_dir=_coerce_str(payload, "last_extract_dir", ""),
+            last_pack_source_dir=_coerce_str(payload, "last_pack_source_dir", ""),
+            last_pack_output_dir=_coerce_str(payload, "last_pack_output_dir", ""),
+            theme=theme,
+            window_geometry_b64=_coerce_str(payload, "window_geometry_b64", ""),
+            window_state_b64=_coerce_str(payload, "window_state_b64", ""),
+            preview_max_text_bytes=_coerce_positive_int(
+                payload,
+                "preview_max_text_bytes",
+                DEFAULT_PREVIEW_MAX_TEXT_BYTES,
+            ),
+            preview_max_hex_bytes=_coerce_positive_int(
+                payload,
+                "preview_max_hex_bytes",
+                DEFAULT_PREVIEW_MAX_HEX_BYTES,
+            ),
+        )
+
+    def save(self, settings: AppSettings) -> None:
+        """
+        Atomically persist `settings` to disk as UTF-8 JSON.
+
+        Parameters
+        ----------
+        settings : AppSettings
+            Settings state to write.
+
+        Raises
+        ------
+        SettingsError
+            If the configuration directory cannot be created or written.
+        """
+        serialized = json.dumps(asdict(settings), indent=2, ensure_ascii=False) + "\n"
+        temp_path: Path | None = None
+        try:
+            self._config_path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=self._config_path.parent,
+                prefix=f".{self._config_path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp_file:
+                temp_path = Path(tmp_file.name)
+                tmp_file.write(serialized)
+                tmp_file.flush()
+                os.fsync(tmp_file.fileno())
+            os.replace(temp_path, self._config_path)
+        except OSError as exc:
+            if temp_path is not None:
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError:
+                    logger.debug(
+                        "Failed to remove temporary settings file %s",
+                        temp_path,
+                    )
+            raise SettingsError(
+                f"Failed to save settings to '{self._config_path}'.",
+                str(exc),
+            ) from exc
+
+
+__all__ = [
+    "DEFAULT_PREVIEW_MAX_HEX_BYTES",
+    "DEFAULT_PREVIEW_MAX_TEXT_BYTES",
+    "MAX_RECENT_FILES",
+    "AppSettings",
+    "SettingsStore",
+    "get_app_data_dir",
+    "get_logs_dir",
+]

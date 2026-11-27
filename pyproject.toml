@@ -1,0 +1,99 @@
+# @file pyproject.toml
+# @brief Package metadata, dependencies, and developer tooling configuration.
+#
+# Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
+# Part of the Lord of the Mods Forge (lotm-forge) project.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lotm-forge"
+version = "0.1.0"
+description = "Desktop modding workbench for Battle for Middle-Earth powered by Lord of the Mods (lotm)."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "GPL-3.0-or-later"
+authors = [
+    { name = "Błażej Chojnacki", email = "blazej.chojnacki@outlook.com" },
+]
+keywords = [
+    "bfme",
+    "big4",
+    "modding",
+    "pyside6",
+    "qt",
+    "sage",
+    "lotm",
+]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: Developers",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Games/Entertainment",
+    "Topic :: System :: Archiving",
+    "Typing :: Typed",
+]
+dependencies = [
+    "lord-of-the-mods>=0.6.0",
+    "PySide6-Essentials>=6.8.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge"
+Repository = "https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge"
+Issues = "https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/issues"
+
+[project.optional-dependencies]
+dev = [
+    "mypy>=1.14.0",
+    "pytest>=8.3.0",
+    "pytest-cov>=6.0.0",
+    "pytest-qt>=4.4.0",
+    "ruff>=0.9.0",
+]
+build = [
+    "nuitka>=2.6.0",
+]
+
+[project.gui-scripts]
+lotm-forge = "lotm_forge.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+lotm_forge = ["ui/resources/themes/*.qss"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+mypy_path = "src"
+packages = ["lotm_forge"]
+warn_unreachable = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+qt_api = "pyside6"
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+
+[tool.coverage.run]
+source = ["lotm_forge"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true

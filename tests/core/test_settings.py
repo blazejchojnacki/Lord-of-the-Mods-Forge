@@ -1,0 +1,163 @@
+"""
+@file tests/core/test_settings.py
+@brief Unit tests for application paths and atomic JSON settings persistence.
+
+Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
+Part of the Lord of the Mods Forge (lotm-forge) project.
+SPDX-License-Identifier: GPL-3.0-or-later
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from lotm_forge import APP_SHORT_NAME
+from lotm_forge.core.errors import SettingsError
+from lotm_forge.core.settings import (
+    DEFAULT_PREVIEW_MAX_HEX_BYTES,
+    DEFAULT_PREVIEW_MAX_TEXT_BYTES,
+    MAX_RECENT_FILES,
+    AppSettings,
+    SettingsStore,
+    get_app_data_dir,
+    get_logs_dir,
+)
+
+
+def test_get_app_data_dir_uses_appdata_env(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    assert get_app_data_dir() == tmp_path / APP_SHORT_NAME
+    assert get_logs_dir() == tmp_path / APP_SHORT_NAME / "logs"
+
+
+def test_get_app_data_dir_falls_back_to_home(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.delenv("APPDATA", raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    expected = tmp_path / "AppData" / "Roaming" / APP_SHORT_NAME
+    assert get_app_data_dir() == expected
+    assert get_logs_dir(tmp_path) == tmp_path / "logs"
+
+
+def test_recent_files_add_deduplicate_cap_and_remove(tmp_path: Path) -> None:
+    settings = AppSettings()
+    for idx in range(MAX_RECENT_FILES + 3):
+        settings.add_recent_file(tmp_path / f"mod_{idx}.big")
+
+    assert len(settings.recent_files) == MAX_RECENT_FILES
+    assert settings.recent_files[0] == str(tmp_path / f"mod_{MAX_RECENT_FILES + 2}.big")
+
+    reopened = tmp_path / f"MOD_{MAX_RECENT_FILES}.BIG"
+    settings.add_recent_file(reopened)
+    assert len(settings.recent_files) == MAX_RECENT_FILES
+    assert settings.recent_files[0] == str(reopened)
+    normalized_keys = [os.path.normcase(p) for p in settings.recent_files]
+    assert len(set(normalized_keys)) == len(normalized_keys)
+
+    settings.remove_recent_file(tmp_path / f"mod_{MAX_RECENT_FILES}.big")
+    assert len(settings.recent_files) == MAX_RECENT_FILES - 1
+
+    settings.remove_recent_file(tmp_path / "nonexistent.big")
+    assert len(settings.recent_files) == MAX_RECENT_FILES - 1
+
+
+def test_settings_store_missing_file_returns_defaults(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path / "settings.json")
+    assert store.config_path == tmp_path / "settings.json"
+    assert store.load() == AppSettings()
+
+
+def test_settings_store_roundtrip_and_no_leftover_temp_files(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path / "nested" / "settings.json")
+    original = AppSettings(
+        recent_files=[str(tmp_path / "a.big"), str(tmp_path / "b.big")],
+        last_open_dir=str(tmp_path),
+        last_extract_dir=str(tmp_path / "out"),
+        last_pack_source_dir=str(tmp_path / "src"),
+        last_pack_output_dir=str(tmp_path / "dist"),
+        theme="light",
+        window_geometry_b64="Z2VvbQ==",
+        window_state_b64="c3RhdGU=",
+        preview_max_text_bytes=65_536,
+        preview_max_hex_bytes=1_024,
+    )
+
+    store.save(original)
+    loaded = store.load()
+
+    assert loaded == original
+    files_in_dir = [p.name for p in store.config_path.parent.iterdir()]
+    assert files_in_dir == ["settings.json"]
+
+
+@pytest.mark.parametrize("raw_content", ["{invalid json", "[]", '"just a string"'])
+def test_settings_store_corrupt_or_non_object_falls_back(
+    tmp_path: Path,
+    raw_content: str,
+) -> None:
+    config_path = tmp_path / "settings.json"
+    config_path.write_text(raw_content, encoding="utf-8")
+
+    store = SettingsStore(config_path)
+    assert store.load() == AppSettings()
+
+
+def test_settings_store_coerces_invalid_field_values(tmp_path: Path) -> None:
+    config_path = tmp_path / "settings.json"
+    payload = {
+        "recent_files": [
+            "C:\\mods\\a.big",
+            "c:\\mods\\A.BIG",
+            "",
+            "   ",
+            123,
+            *[f"C:\\mods\\m{i}.big" for i in range(MAX_RECENT_FILES + 2)],
+        ],
+        "last_open_dir": 42,
+        "theme": "solarized",
+        "preview_max_text_bytes": -10,
+        "preview_max_hex_bytes": True,
+    }
+    config_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    loaded = SettingsStore(config_path).load()
+    assert len(loaded.recent_files) == MAX_RECENT_FILES
+    assert loaded.recent_files[0] == "C:\\mods\\a.big"
+    assert loaded.last_open_dir == ""
+    assert loaded.theme == "dark"
+    assert loaded.preview_max_text_bytes == DEFAULT_PREVIEW_MAX_TEXT_BYTES
+    assert loaded.preview_max_hex_bytes == DEFAULT_PREVIEW_MAX_HEX_BYTES
+
+
+def test_settings_store_non_list_recent_files_returns_empty(tmp_path: Path) -> None:
+    config_path = tmp_path / "settings.json"
+    config_path.write_text(json.dumps({"recent_files": "not-a-list"}), encoding="utf-8")
+    loaded = SettingsStore(config_path).load()
+    assert loaded.recent_files == []
+
+
+def test_settings_store_save_failure_raises_and_cleans_temp(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    store = SettingsStore(tmp_path / "settings.json")
+
+    def fail_replace(_src: object, _dst: object) -> None:
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+
+    with pytest.raises(SettingsError) as exc_info:
+        store.save(AppSettings())
+
+    assert "simulated replace failure" in exc_info.value.detail
+    assert list(tmp_path.iterdir()) == []

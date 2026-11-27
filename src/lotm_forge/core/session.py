@@ -256,6 +256,22 @@ class BigArchiveSession:
                 f"Archive '{self._file_path.name}' is already closed.",
             )
 
+    def _resolve_entry(self, entry_name: str) -> BigEntry:
+        """Resolve a virtual entry and translate missing-entry errors."""
+        try:
+            return self._archive.resolve(entry_name)
+        except BigArchiveError as exc:
+            detail = str(exc)
+            if type(exc) is BigArchiveError and "not found" in detail.lower():
+                raise ArchiveNotFoundError(
+                    f"Archive entry '{entry_name}' was not found in "
+                    f"'{self._file_path.name}'.",
+                    detail,
+                ) from exc
+            raise_translated_archive_error(exc, f"resolve '{entry_name}'")
+        except Exception as exc:
+            raise_translated_archive_error(exc, f"resolve '{entry_name}'")
+
     def get_entries(self, filter_pattern: str = "") -> list[ArchiveEntryInfo]:
         """
         List indexed entries in the archive, optionally restricted by a glob pattern.
@@ -311,10 +327,7 @@ class BigArchiveSession:
             raise ArchiveValidationError("Preview byte limit must be non-negative.")
         self._ensure_open()
 
-        try:
-            entry = self._archive.resolve(entry_name)
-        except Exception as exc:
-            raise_translated_archive_error(exc, f"resolve '{entry_name}'")
+        entry = self._resolve_entry(entry_name)
 
         if max_bytes == 0:
             return PreviewPayload(
@@ -468,13 +481,11 @@ class BigArchiveSession:
                 f"Destination directory does not exist: '{dest_path.parent}'.",
             )
 
-        try:
-            entry = self._archive.resolve(entry_name)
-        except Exception as exc:
-            raise_translated_archive_error(exc, f"resolve '{entry_name}'")
+        entry = self._resolve_entry(entry_name)
 
         written = 0
         was_cancelled = False
+        progress_emitted = False
         temp_path: Path | None = None
 
         try:
@@ -488,10 +499,11 @@ class BigArchiveSession:
                 temp_path = Path(tmp_file.name)
 
                 def on_chunk(chunk: memoryview) -> bool:
-                    nonlocal written, was_cancelled
+                    nonlocal progress_emitted, was_cancelled, written
                     tmp_file.write(chunk)
                     written += len(chunk)
                     if progress_callback is not None:
+                        progress_emitted = True
                         info = ProgressInfo(
                             entry_name=entry.name,
                             bytes_transferred=written,
@@ -509,7 +521,11 @@ class BigArchiveSession:
                     raise OperationCancelledError(
                         f"Cancelled extracting '{entry.name}'.",
                     )
-                if entry.size == 0 and progress_callback is not None:
+                if (
+                    entry.size == 0
+                    and progress_callback is not None
+                    and not progress_emitted
+                ):
                     info = ProgressInfo(
                         entry_name=entry.name,
                         bytes_transferred=0,

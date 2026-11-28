@@ -25,6 +25,7 @@ from PySide6.QtGui import (
     QKeySequence,
 )
 from PySide6.QtWidgets import (
+    QDialog,
     QDockWidget,
     QFileDialog,
     QHBoxLayout,
@@ -58,10 +59,14 @@ from lotm_forge.workers.archive_jobs import (
     ExtractEntryResult,
     OpenArchiveJob,
     OpenArchiveResult,
+    PackCallable,
+    PackDirectoryJob,
+    PackDirectoryResult,
     SessionFactory,
 )
 from lotm_forge.workers.job_manager import JobHandle, JobManager
 
+from .dialogs.pack_dialog import PackDirectoryDialog, PackRequest
 from .models.archive_tree_model import format_byte_size
 from .views.archive_tab import ArchiveTab
 from .views.preview_registry import PreviewRegistry
@@ -108,6 +113,8 @@ class MainWindow(QMainWindow):
         text and hex registry configured from user settings.
     session_factory : SessionFactory | None, default=None
         Optional archive session factory forwarded to `OpenArchiveJob`.
+    pack_fn : PackCallable | None, default=None
+        Optional packer function forwarded to `PackDirectoryJob`.
     parent : QWidget | None, default=None
         Optional parent widget.
     """
@@ -119,6 +126,7 @@ class MainWindow(QMainWindow):
         job_manager: JobManager | None = None,
         preview_registry: PreviewRegistry | None = None,
         session_factory: SessionFactory | None = None,
+        pack_fn: PackCallable | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -139,11 +147,13 @@ class MainWindow(QMainWindow):
             )
         )
         self._session_factory = session_factory
+        self._pack_fn = pack_fn
 
         self._tabs_by_key: dict[str, ArchiveTab] = {}
         self._open_jobs: dict[str, Path] = {}
         self._opening_keys: set[str] = set()
         self._extract_jobs: dict[str, str] = {}
+        self._pack_jobs: dict[str, bool] = {}
         self._is_closing = False
 
         self.setWindowTitle(APP_NAME)
@@ -223,6 +233,11 @@ class MainWindow(QMainWindow):
     def extract_all_action(self) -> QAction:
         """Action triggering extraction of the entire active archive."""
         return self._extract_all_action
+
+    @property
+    def pack_directory_action(self) -> QAction:
+        """Action opening the Pack Directory into BIG Archive dialog."""
+        return self._pack_action
 
     def append_log(self, message: str, level: str = "INFO") -> None:
         """
@@ -413,6 +428,45 @@ class MainWindow(QMainWindow):
             return None
         return self.extract_entry(tab, node.entry.name, dest_file)
 
+    def pack_directory(
+        self,
+        source_dir: str | os.PathLike[str],
+        output_file: str | os.PathLike[str],
+        *,
+        open_after_pack: bool = False,
+    ) -> JobHandle:
+        """
+        Submit a background job packing `source_dir` into an EA BIG4 archive.
+
+        Parameters
+        ----------
+        source_dir : str | os.PathLike[str]
+            Directory whose contents will be archived.
+        output_file : str | os.PathLike[str]
+            Destination ``.big`` file path.
+        open_after_pack : bool, default=False
+            If ``True``, automatically opens the created archive on success.
+
+        Returns
+        -------
+        JobHandle
+            Handle tracking the submitted `PackDirectoryJob`.
+        """
+        src_path = Path(source_dir)
+        out_path = Path(output_file)
+        job = PackDirectoryJob(src_path, out_path, pack_fn=self._pack_fn)
+        queued = Qt.ConnectionType.QueuedConnection
+        job.signals.succeeded.connect(self._on_pack_succeeded, queued)
+        job.signals.failed.connect(self._on_pack_failed, queued)
+        job.signals.finished.connect(self._on_pack_finished, queued)
+
+        self._pack_jobs[job.job_id] = open_after_pack
+        self._settings.last_pack_source_dir = str(src_path)
+        self._settings.last_pack_output_dir = str(out_path.parent)
+        self._save_settings()
+        self.append_log(f"Packing '{src_path}' into: {out_path}")
+        return self._job_manager.submit(job)
+
     def close_tab_at(self, index: int) -> bool:
         """
         Close the archive tab at `index` and safely release its session handle.
@@ -500,7 +554,7 @@ class MainWindow(QMainWindow):
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         subtitle = QLabel(
-            "Open an EA BIG4 (.big) archive via File -> Open Archive, "
+            "Open an EA BIG4 (.big) archive, pack a mod directory, "
             "or drag and drop .big files onto this window.",
             self._welcome_widget,
         )
@@ -511,9 +565,14 @@ class MainWindow(QMainWindow):
         open_btn = QPushButton("Open Archive...", self._welcome_widget)
         open_btn.clicked.connect(self._on_open_archive_dialog)
 
+        pack_btn = QPushButton("Pack Directory...", self._welcome_widget)
+        pack_btn.clicked.connect(self._on_pack_directory_action)
+
         btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
         btn_row.addStretch(1)
         btn_row.addWidget(open_btn)
+        btn_row.addWidget(pack_btn)
         btn_row.addStretch(1)
 
         welcome_layout.addWidget(title)
@@ -612,6 +671,13 @@ class MainWindow(QMainWindow):
         )
         self._extract_all_action.triggered.connect(self._on_extract_all_action)
 
+        self._pack_action = QAction("&Pack Directory...", self)
+        self._pack_action.setShortcut(QKeySequence("Ctrl+P"))
+        self._pack_action.setToolTip(
+            "Pack a directory on disk into an EA BIG4 (.big) archive",
+        )
+        self._pack_action.triggered.connect(self._on_pack_directory_action)
+
         self._close_tab_action = QAction("&Close Tab", self)
         self._close_tab_action.setShortcut(QKeySequence.StandardKey.Close)
         self._close_tab_action.triggered.connect(self._on_close_current_tab)
@@ -640,6 +706,8 @@ class MainWindow(QMainWindow):
         self._archive_menu = menu_bar.addMenu("&Archive")
         self._archive_menu.addAction(self._extract_selected_action)
         self._archive_menu.addAction(self._extract_all_action)
+        self._archive_menu.addSeparator()
+        self._archive_menu.addAction(self._pack_action)
 
         self._view_menu = menu_bar.addMenu("&View")
         self._view_menu.addAction(self._log_dock.toggleViewAction())
@@ -654,6 +722,8 @@ class MainWindow(QMainWindow):
         self._main_toolbar.addSeparator()
         self._main_toolbar.addAction(self._extract_selected_action)
         self._main_toolbar.addAction(self._extract_all_action)
+        self._main_toolbar.addSeparator()
+        self._main_toolbar.addAction(self._pack_action)
         self._main_toolbar.addSeparator()
         self._main_toolbar.addAction(self._close_tab_action)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._main_toolbar)
@@ -764,6 +834,17 @@ class MainWindow(QMainWindow):
         )
         return Path(selected) if selected else None
 
+    def _prompt_pack_request(self) -> PackRequest | None:
+        """Display `PackDirectoryDialog` and return validated pack parameters."""
+        dialog = PackDirectoryDialog(
+            initial_source_dir=self._settings.last_pack_source_dir,
+            initial_output_dir=self._settings.last_pack_output_dir,
+            parent=self,
+        )
+        if dialog.exec() == int(QDialog.DialogCode.Accepted):
+            return dialog.pack_request()
+        return None
+
     def _show_error_dialog(self, title: str, error: ForgeError) -> None:
         """Display a structured error dialog with expandable technical detail."""
         box = QMessageBox(self)
@@ -812,6 +893,18 @@ class MainWindow(QMainWindow):
         if dest_dir is None:
             return
         self.extract_all(tab, dest_dir)
+
+    @Slot()
+    def _on_pack_directory_action(self) -> None:
+        """Prompt for source/output paths and start a background directory pack."""
+        request = self._prompt_pack_request()
+        if request is None:
+            return
+        self.pack_directory(
+            request.source_dir,
+            request.output_file,
+            open_after_pack=request.open_after_pack,
+        )
 
     @Slot()
     def _show_about_dialog(self) -> None:
@@ -1017,6 +1110,36 @@ class MainWindow(QMainWindow):
     def _on_extract_finished(self, job_id: str) -> None:
         """Clean up extract-job tracking metadata once execution finishes."""
         self._extract_jobs.pop(job_id, None)
+
+    @Slot(str, object)
+    def _on_pack_succeeded(self, job_id: str, result: object) -> None:
+        """Log successful archive creation and optionally open the new archive."""
+        open_after_pack = self._pack_jobs.get(job_id, False)
+        if not isinstance(result, PackDirectoryResult):
+            return
+
+        summary = f"Packed '{result.source_dir.name}' into: {result.output_file}"
+        self.append_log(summary)
+        self.statusBar().showMessage(summary, 5_000)
+        if open_after_pack and not self._is_closing:
+            self.open_archive(result.output_file)
+
+    @Slot(str, object)
+    def _on_pack_failed(self, _job_id: str, error: object) -> None:
+        """Display error feedback when a directory packing worker fails."""
+        forge_err = (
+            error
+            if isinstance(error, ForgeError)
+            else ForgeError("Failed to pack directory.", str(error))
+        )
+        self.append_log(str(forge_err), level="ERROR")
+        self.statusBar().showMessage(forge_err.user_message, 5_000)
+        self._show_error_dialog("Pack Directory Failed", forge_err)
+
+    @Slot(str)
+    def _on_pack_finished(self, job_id: str) -> None:
+        """Clean up pack-job tracking metadata once execution finishes."""
+        self._pack_jobs.pop(job_id, None)
 
 
 __all__ = ["MainWindow"]

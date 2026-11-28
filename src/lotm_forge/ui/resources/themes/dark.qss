@@ -159,6 +159,10 @@ QPushButton:disabled {
     border-color: #393b40;
 }
 
+QCheckBox {
+    spacing: 6px;
+}
+
 QSplitter::handle {
     background-color: #2b2d30;
 }
@@ -223,4 +227,12 @@ QLabel#previewTruncationBanner {
 QLabel#previewPlaceholderLabel {
     color: #9da0a8;
     padding: 16px;
+}
+
+QLabel#validationErrorLabel {
+    background-color: #3d2224;
+    border: 1px solid #8a3c42;
+    border-radius: 3px;
+    padding: 5px 8px;
+    color: #f2a2a8;
 }

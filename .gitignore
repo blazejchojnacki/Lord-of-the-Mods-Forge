@@ -29,8 +29,13 @@ dist/
 .idea/
 .vs/
 .vscode/
+.code-workspace
 
 # Windows metadata and local logs
 Thumbs.db
 Desktop.ini
 *.log
+
+# AI
+.agents/
+.agents

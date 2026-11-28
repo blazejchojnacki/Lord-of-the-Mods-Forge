@@ -1,6 +1,6 @@
 """
 @file tests/test_entry_point.py
-@brief Unit tests for CLI startup parsing and logging configuration.
+@brief Unit tests for CLI startup parsing, logging setup, and GUI dispatch.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods Forge (lotm-forge) project.
@@ -16,7 +16,14 @@ from pathlib import Path
 
 import pytest
 
-from lotm_forge.__main__ import _build_arg_parser, _configure_logging, main
+import lotm_forge.__main__ as main_module
+import lotm_forge.app as app_module
+from lotm_forge.__main__ import (
+    _build_arg_parser,
+    _configure_logging,
+    _launch_gui,
+    main,
+)
 
 
 def test_arg_parser_parses_debug_and_archives() -> None:
@@ -64,15 +71,35 @@ def test_configure_logging_handles_oserror_and_missing_stderr(
             handler.close()
 
 
+def test_launch_gui_delegates_to_run_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    received: list[list[Path]] = []
+
+    def fake_run_app(initial_archives: list[Path]) -> int:
+        received.append(list(initial_archives))
+        return 42
+
+    monkeypatch.setattr(app_module, "run_app", fake_run_app)
+    assert _launch_gui([Path("a.big"), Path("b.big")]) == 42
+    assert received == [[Path("a.big"), Path("b.big")]]
+
+
 def test_main_runs_and_cleans_up(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     monkeypatch.setenv("APPDATA", str(tmp_path))
+    launched: list[list[Path]] = []
+
+    def fake_launch(initial_archives: list[Path]) -> int:
+        launched.append(initial_archives)
+        return 0
+
+    monkeypatch.setattr(main_module, "_launch_gui", fake_launch)
     pkg_logger = logging.getLogger("lotm_forge")
     try:
-        exit_code = main([])
+        exit_code = main(["mod.big"])
         assert exit_code == 0
+        assert launched == [[Path("mod.big")]]
     finally:
         for handler in list(pkg_logger.handlers):
             pkg_logger.removeHandler(handler)

@@ -42,7 +42,7 @@ classifiers = [
 ]
 dependencies = [
     "lord-of-the-mods>=0.6.0",
-    "PySide6-Essentials>=6.8.0",
+    "PySide6-Essentials>=6.10.0",
 ]
 
 [project.urls]

@@ -1,0 +1,238 @@
+/*
+ * @file src/lotm_forge/ui/resources/themes/dark.qss
+ * @brief Modern dark Fusion stylesheet for Lord of the Mods Forge.
+ *
+ * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
+ * Part of the Lord of the Mods Forge (lotm-forge) project.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+QWidget {
+    background-color: #1e1f22;
+    color: #dfe1e5;
+    selection-background-color: #2e436e;
+    selection-color: #ffffff;
+}
+
+QMainWindow::separator {
+    background-color: #2b2d30;
+    width: 2px;
+    height: 2px;
+}
+
+QMenuBar {
+    background-color: #2b2d30;
+    border-bottom: 1px solid #393b40;
+}
+
+QMenuBar::item {
+    padding: 4px 10px;
+    background: transparent;
+}
+
+QMenuBar::item:selected {
+    background-color: #393b40;
+}
+
+QMenu {
+    background-color: #2b2d30;
+    border: 1px solid #43454a;
+    padding: 4px 0;
+}
+
+QMenu::item {
+    padding: 5px 24px 5px 16px;
+}
+
+QMenu::item:selected {
+    background-color: #2e436e;
+}
+
+QMenu::item:disabled {
+    color: #6f737a;
+}
+
+QMenu::separator {
+    height: 1px;
+    background-color: #393b40;
+    margin: 4px 8px;
+}
+
+QToolBar {
+    background-color: #2b2d30;
+    border-bottom: 1px solid #393b40;
+    spacing: 4px;
+    padding: 3px 6px;
+}
+
+QToolButton {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 4px 8px;
+}
+
+QToolButton:hover {
+    background-color: #393b40;
+    border-color: #4e5157;
+}
+
+QToolButton:pressed {
+    background-color: #2e436e;
+}
+
+QToolButton:disabled {
+    color: #6f737a;
+}
+
+QTabWidget::pane {
+    border-top: 1px solid #393b40;
+}
+
+QTabBar::tab {
+    background-color: #2b2d30;
+    color: #bcbec4;
+    border: 1px solid #393b40;
+    border-bottom: none;
+    padding: 6px 12px;
+    margin-right: 2px;
+    border-top-left-radius: 4px;
+    border-top-right-radius: 4px;
+}
+
+QTabBar::tab:selected {
+    background-color: #1e1f22;
+    color: #ffffff;
+    border-bottom: 2px solid #3574f0;
+}
+
+QTabBar::tab:hover:!selected {
+    background-color: #35373b;
+}
+
+QTreeView, QPlainTextEdit {
+    background-color: #191a1c;
+    alternate-background-color: #202225;
+    border: 1px solid #393b40;
+    border-radius: 3px;
+}
+
+QHeaderView::section {
+    background-color: #2b2d30;
+    color: #bcbec4;
+    border: none;
+    border-right: 1px solid #393b40;
+    border-bottom: 1px solid #393b40;
+    padding: 4px 8px;
+}
+
+QLineEdit {
+    background-color: #191a1c;
+    border: 1px solid #43454a;
+    border-radius: 4px;
+    padding: 4px 8px;
+}
+
+QLineEdit:focus {
+    border-color: #3574f0;
+}
+
+QPushButton {
+    background-color: #393b40;
+    color: #dfe1e5;
+    border: 1px solid #4e5157;
+    border-radius: 4px;
+    padding: 5px 12px;
+}
+
+QPushButton:hover {
+    background-color: #43454a;
+}
+
+QPushButton:pressed {
+    background-color: #2e436e;
+}
+
+QPushButton:disabled {
+    background-color: #2b2d30;
+    color: #6f737a;
+    border-color: #393b40;
+}
+
+QCheckBox {
+    spacing: 6px;
+}
+
+QSplitter::handle {
+    background-color: #2b2d30;
+}
+
+QSplitter::handle:hover {
+    background-color: #3574f0;
+}
+
+QDockWidget::title {
+    background-color: #2b2d30;
+    border-bottom: 1px solid #393b40;
+    padding: 5px 8px;
+}
+
+QStatusBar {
+    background-color: #2b2d30;
+    border-top: 1px solid #393b40;
+}
+
+QProgressBar {
+    background-color: #191a1c;
+    border: 1px solid #43454a;
+    border-radius: 3px;
+    text-align: center;
+    min-height: 14px;
+    max-height: 16px;
+}
+
+QProgressBar::chunk {
+    background-color: #3574f0;
+    border-radius: 2px;
+}
+
+QLabel#welcomeTitleLabel {
+    font-size: 20pt;
+    font-weight: 600;
+    color: #ffffff;
+}
+
+QLabel#welcomeSubtitleLabel {
+    font-size: 10pt;
+    color: #9da0a8;
+}
+
+QLabel#previewHeaderLabel {
+    background-color: #2b2d30;
+    border: 1px solid #393b40;
+    border-radius: 3px;
+    padding: 5px 8px;
+    color: #dfe1e5;
+    font-weight: 600;
+}
+
+QLabel#previewTruncationBanner {
+    background-color: #3d311a;
+    border: 1px solid #7a5f25;
+    border-radius: 3px;
+    padding: 4px 8px;
+    color: #f2cf7e;
+}
+
+QLabel#previewPlaceholderLabel {
+    color: #9da0a8;
+    padding: 16px;
+}
+
+QLabel#validationErrorLabel {
+    background-color: #3d2224;
+    border: 1px solid #8a3c42;
+    border-radius: 3px;
+    padding: 5px 8px;
+    color: #f2a2a8;
+}

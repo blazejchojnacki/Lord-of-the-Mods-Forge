@@ -1,0 +1,40 @@
+"""
+@file src/lotm_forge/ui/views/__init__.py
+@brief Archive workspace views and pluggable entry preview registry.
+
+Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
+Part of the Lord of the Mods Forge (lotm-forge) project.
+SPDX-License-Identifier: GPL-3.0-or-later
+"""
+
+from __future__ import annotations
+
+from .archive_tab import ArchiveTab
+from .preview_registry import (
+    BasePreviewWidget,
+    PreviewFactory,
+    PreviewRegistration,
+    PreviewRegistry,
+)
+from .previews import (
+    DEFAULT_TEXT_EXTENSIONS,
+    HexPreviewWidget,
+    TextPreviewWidget,
+    create_default_preview_registry,
+    decode_preview_text,
+    format_hex_dump,
+)
+
+__all__ = [
+    "DEFAULT_TEXT_EXTENSIONS",
+    "ArchiveTab",
+    "BasePreviewWidget",
+    "HexPreviewWidget",
+    "PreviewFactory",
+    "PreviewRegistration",
+    "PreviewRegistry",
+    "TextPreviewWidget",
+    "create_default_preview_registry",
+    "decode_preview_text",
+    "format_hex_dump",
+]

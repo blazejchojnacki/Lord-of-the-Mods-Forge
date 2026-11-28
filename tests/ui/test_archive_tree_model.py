@@ -282,7 +282,7 @@ def test_archive_tree_model_defensive_edge_cases(
     assert model.parent(bad_index) == QModelIndex()
     assert model._node_or_root(bad_index) is root
 
-    monkeypatch.setattr(model, "hasIndex", lambda _r, _c, _p=QModelIndex(): True)
+    monkeypatch.setattr(model, "hasIndex", lambda _r, _c, _p=None: True)
     assert model.index(99, 0) == QModelIndex()
 
 

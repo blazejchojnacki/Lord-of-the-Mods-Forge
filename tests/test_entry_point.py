@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+import lotm_forge.__main__ as main_module
 from lotm_forge.__main__ import _build_arg_parser, _configure_logging, main
 
 
@@ -69,10 +70,18 @@ def test_main_runs_and_cleans_up(
     tmp_path: Path,
 ) -> None:
     monkeypatch.setenv("APPDATA", str(tmp_path))
+    launched: list[list[Path]] = []
+
+    def fake_launch(initial_archives: list[Path]) -> int:
+        launched.append(initial_archives)
+        return 0
+
+    monkeypatch.setattr(main_module, "_launch_gui", fake_launch)
     pkg_logger = logging.getLogger("lotm_forge")
     try:
-        exit_code = main([])
+        exit_code = main(["mod.big"])
         assert exit_code == 0
+        assert launched == [[Path("mod.big")]]
     finally:
         for handler in list(pkg_logger.handlers):
             pkg_logger.removeHandler(handler)

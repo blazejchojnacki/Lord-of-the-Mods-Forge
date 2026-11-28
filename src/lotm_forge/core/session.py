@@ -213,6 +213,7 @@ class BigArchiveSession:
                 f"Archive file not found: '{resolved_path}'.",
             )
         self._file_path = resolved_path
+        self._archive: BigArchive | None = None
         try:
             self._archive = BigArchive(resolved_path)
         except Exception as exc:
@@ -231,7 +232,7 @@ class BigArchiveSession:
     @property
     def closed(self) -> bool:
         """Whether the underlying `BigArchive` handle is closed."""
-        return self._archive.closed
+        return self._archive is None or self._archive.closed
 
     def __enter__(self) -> Self:
         return self
@@ -245,21 +246,24 @@ class BigArchiveSession:
         self.close()
 
     def close(self) -> None:
-        """Close the underlying `BigArchive` handle idempotently."""
-        if not self._archive.closed:
-            self._archive.close()
+        """Close and release the underlying `BigArchive` handle idempotently."""
+        if self._archive is not None:
+            if not self._archive.closed:
+                self._archive.close()
+            self._archive = None
 
-    def _ensure_open(self) -> None:
-        """Raise ArchiveIOError when an operation targets a closed session."""
-        if self._archive.closed:
+    def _require_archive(self) -> BigArchive:
+        """Return the open native archive or raise ArchiveIOError when closed."""
+        if self._archive is None or self._archive.closed:
             raise ArchiveIOError(
                 f"Archive '{self._file_path.name}' is already closed.",
             )
+        return self._archive
 
-    def _resolve_entry(self, entry_name: str) -> BigEntry:
+    def _resolve_entry(self, archive: BigArchive, entry_name: str) -> BigEntry:
         """Resolve a virtual entry and translate missing-entry errors."""
         try:
-            return self._archive.resolve(entry_name)
+            return archive.resolve(entry_name)
         except BigArchiveError as exc:
             detail = str(exc)
             if type(exc) is BigArchiveError and "not found" in detail.lower():
@@ -291,9 +295,9 @@ class BigArchiveSession:
         ArchiveIOError
             If the session is closed or reading fails.
         """
-        self._ensure_open()
+        archive = self._require_archive()
         try:
-            native_entries = self._archive.get_entries(filter_pattern)
+            native_entries = archive.get_entries(filter_pattern)
         except Exception as exc:
             raise_translated_archive_error(exc, f"list '{self._file_path.name}'")
         return [_entry_to_info(entry) for entry in native_entries]
@@ -325,9 +329,8 @@ class BigArchiveSession:
         """
         if max_bytes < 0:
             raise ArchiveValidationError("Preview byte limit must be non-negative.")
-        self._ensure_open()
-
-        entry = self._resolve_entry(entry_name)
+        archive = self._require_archive()
+        entry = self._resolve_entry(archive, entry_name)
 
         if max_bytes == 0:
             return PreviewPayload(
@@ -338,7 +341,7 @@ class BigArchiveSession:
 
         if entry.size <= max_bytes:
             try:
-                data = self._archive.read_entry(entry)
+                data = archive.read_entry(entry)
             except Exception as exc:
                 raise_translated_archive_error(exc, f"read '{entry_name}'")
             return PreviewPayload(
@@ -367,7 +370,7 @@ class BigArchiveSession:
             return True
 
         try:
-            self._archive.stream_entry(entry, on_chunk)
+            archive.stream_entry(entry, on_chunk)
         except BigArchiveError as exc:
             if not truncated:
                 raise_translated_archive_error(exc, f"preview '{entry_name}'")
@@ -413,7 +416,7 @@ class BigArchiveSession:
         ArchiveIOError
             If the archive is closed or disk writes fail.
         """
-        self._ensure_open()
+        archive = self._require_archive()
         dest_path = Path(output_dir)
         was_cancelled = False
 
@@ -428,7 +431,7 @@ class BigArchiveSession:
 
         native_callback = on_progress if progress_callback is not None else None
         try:
-            self._archive.extract_all(
+            archive.extract_all(
                 dest_path,
                 progress_callback=native_callback,
                 filter_pattern=filter_pattern,
@@ -474,14 +477,14 @@ class BigArchiveSession:
         ArchiveIOError
             If the archive is closed or filesystem I/O fails.
         """
-        self._ensure_open()
+        archive = self._require_archive()
         dest_path = Path(destination_file)
         if not dest_path.parent.is_dir():
             raise ArchiveNotFoundError(
                 f"Destination directory does not exist: '{dest_path.parent}'.",
             )
 
-        entry = self._resolve_entry(entry_name)
+        entry = self._resolve_entry(archive, entry_name)
 
         written = 0
         was_cancelled = False
@@ -516,7 +519,7 @@ class BigArchiveSession:
                             return False
                     return True
 
-                self._archive.stream_entry(entry, on_chunk)
+                archive.stream_entry(entry, on_chunk)
                 if was_cancelled:
                     raise OperationCancelledError(
                         f"Cancelled extracting '{entry.name}'.",

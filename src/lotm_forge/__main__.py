@@ -90,14 +90,16 @@ def _configure_logging(logs_dir: Path, *, debug: bool) -> TextIO | None:
 
 
 def _launch_gui(initial_archives: list[Path]) -> int:
-    """Placeholder GUI launch hook replaced once the PySide6 shell is added."""
+    """Lazily import and run the PySide6 desktop application."""
+    from lotm_forge.app import run_app
+
     logger.info(
-        "%s %s initialized (requested startup archives: %d).",
+        "Launching %s %s (startup archives: %d).",
         APP_NAME,
         __version__,
         len(initial_archives),
     )
-    return 0
+    return run_app(initial_archives)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

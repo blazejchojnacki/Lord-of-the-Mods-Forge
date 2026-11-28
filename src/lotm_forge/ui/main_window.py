@@ -50,13 +50,19 @@ from lotm_forge.core.errors import (
 )
 from lotm_forge.core.session import ProgressInfo
 from lotm_forge.core.settings import AppSettings, SettingsStore
+from lotm_forge.core.tree_builder import TreeNode
 from lotm_forge.workers.archive_jobs import (
+    ExtractArchiveJob,
+    ExtractArchiveResult,
+    ExtractEntryJob,
+    ExtractEntryResult,
     OpenArchiveJob,
     OpenArchiveResult,
     SessionFactory,
 )
 from lotm_forge.workers.job_manager import JobHandle, JobManager
 
+from .models.archive_tree_model import format_byte_size
 from .views.archive_tab import ArchiveTab
 from .views.preview_registry import PreviewRegistry
 from .views.previews import create_default_preview_registry
@@ -137,6 +143,7 @@ class MainWindow(QMainWindow):
         self._tabs_by_key: dict[str, ArchiveTab] = {}
         self._open_jobs: dict[str, Path] = {}
         self._opening_keys: set[str] = set()
+        self._extract_jobs: dict[str, str] = {}
         self._is_closing = False
 
         self.setWindowTitle(APP_NAME)
@@ -193,6 +200,11 @@ class MainWindow(QMainWindow):
         return self._file_menu
 
     @property
+    def archive_menu(self) -> QMenu:
+        """Top-level Archive `QMenu`."""
+        return self._archive_menu
+
+    @property
     def recent_files_menu(self) -> QMenu:
         """File -> Recent Files submenu."""
         return self._recent_menu
@@ -201,6 +213,16 @@ class MainWindow(QMainWindow):
     def main_toolbar(self) -> QToolBar:
         """Primary application `QToolBar`."""
         return self._main_toolbar
+
+    @property
+    def extract_selected_action(self) -> QAction:
+        """Action triggering extraction of the selected file or virtual folder."""
+        return self._extract_selected_action
+
+    @property
+    def extract_all_action(self) -> QAction:
+        """Action triggering extraction of the entire active archive."""
+        return self._extract_all_action
 
     def append_log(self, message: str, level: str = "INFO") -> None:
         """
@@ -258,6 +280,138 @@ class MainWindow(QMainWindow):
         self._opening_keys.add(key)
         self.append_log(f"Opening archive: {path}")
         return self._job_manager.submit(job)
+
+    def extract_all(
+        self,
+        tab: ArchiveTab,
+        output_dir: str | os.PathLike[str],
+        *,
+        filter_pattern: str = "",
+    ) -> JobHandle | None:
+        """
+        Submit a background extraction job for all or filtered archive entries.
+
+        Parameters
+        ----------
+        tab : ArchiveTab
+            Open archive tab supplying the leased session.
+        output_dir : str | os.PathLike[str]
+            Target directory on disk.
+        filter_pattern : str, default=""
+            Optional glob filter restricting extracted entries (e.g., folder subtree).
+
+        Returns
+        -------
+        JobHandle | None
+            Submitted `ExtractArchiveJob` handle, or ``None`` if submission failed.
+        """
+        dest_dir = Path(output_dir)
+        job = ExtractArchiveJob(
+            tab.session,
+            dest_dir,
+            filter_pattern=filter_pattern,
+        )
+        queued = Qt.ConnectionType.QueuedConnection
+        job.signals.succeeded.connect(self._on_extract_succeeded, queued)
+        job.signals.failed.connect(self._on_extract_failed, queued)
+        job.signals.finished.connect(self._on_extract_finished, queued)
+
+        label = filter_pattern if filter_pattern else tab.session.source_label
+        self._extract_jobs[job.job_id] = label
+        try:
+            handle = self._job_manager.submit(job)
+        except ForgeError as exc:
+            self._extract_jobs.pop(job.job_id, None)
+            self.append_log(str(exc), level="ERROR")
+            self.statusBar().showMessage(exc.user_message, 5_000)
+            self._show_error_dialog("Extraction Failed", exc)
+            return None
+
+        self._settings.last_extract_dir = str(dest_dir)
+        self._save_settings()
+        self.append_log(f"Extracting '{label}' to: {dest_dir}")
+        return handle
+
+    def extract_entry(
+        self,
+        tab: ArchiveTab,
+        entry_name: str,
+        destination_file: str | os.PathLike[str],
+    ) -> JobHandle | None:
+        """
+        Submit a background job streaming a single virtual entry atomically to disk.
+
+        Parameters
+        ----------
+        tab : ArchiveTab
+            Open archive tab supplying the leased session.
+        entry_name : str
+            Virtual archive path of the entry to extract.
+        destination_file : str | os.PathLike[str]
+            Target file path on disk.
+
+        Returns
+        -------
+        JobHandle | None
+            Submitted `ExtractEntryJob` handle, or ``None`` if submission failed.
+        """
+        dest_file = Path(destination_file)
+        job = ExtractEntryJob(tab.session, entry_name, dest_file)
+        queued = Qt.ConnectionType.QueuedConnection
+        job.signals.succeeded.connect(self._on_extract_succeeded, queued)
+        job.signals.failed.connect(self._on_extract_failed, queued)
+        job.signals.finished.connect(self._on_extract_finished, queued)
+
+        self._extract_jobs[job.job_id] = entry_name
+        try:
+            handle = self._job_manager.submit(job)
+        except ForgeError as exc:
+            self._extract_jobs.pop(job.job_id, None)
+            self.append_log(str(exc), level="ERROR")
+            self.statusBar().showMessage(exc.user_message, 5_000)
+            self._show_error_dialog("Extraction Failed", exc)
+            return None
+
+        self._settings.last_extract_dir = str(dest_file.parent)
+        self._save_settings()
+        self.append_log(f"Extracting '{entry_name}' to: {dest_file}")
+        return handle
+
+    def extract_node(self, tab: ArchiveTab, node: TreeNode) -> JobHandle | None:
+        """
+        Prompt for a destination and extract a selected file or virtual folder.
+
+        Parameters
+        ----------
+        tab : ArchiveTab
+            Archive tab owning `node`.
+        node : TreeNode
+            Selected file leaf or virtual directory node.
+
+        Returns
+        -------
+        JobHandle | None
+            Submitted extraction job handle, or ``None`` if cancelled or invalid.
+        """
+        if node.is_dir:
+            dest_dir = self._prompt_extract_directory(
+                f"Extract Folder '{node.name}' To",
+            )
+            if dest_dir is None:
+                return None
+            return self.extract_all(
+                tab,
+                dest_dir,
+                filter_pattern=node.extract_filter_pattern(),
+            )
+
+        if node.entry is None:
+            return None
+
+        dest_file = self._prompt_extract_file(node.name)
+        if dest_file is None:
+            return None
+        return self.extract_entry(tab, node.entry.name, dest_file)
 
     def close_tab_at(self, index: int) -> bool:
         """
@@ -442,6 +596,22 @@ class MainWindow(QMainWindow):
         self._open_action.setShortcut(QKeySequence.StandardKey.Open)
         self._open_action.triggered.connect(self._on_open_archive_dialog)
 
+        self._extract_selected_action = QAction("Extract &Selected...", self)
+        self._extract_selected_action.setShortcut(QKeySequence("Ctrl+E"))
+        self._extract_selected_action.setToolTip(
+            "Extract the selected file or virtual folder from the active archive",
+        )
+        self._extract_selected_action.triggered.connect(
+            self._on_extract_selected_action,
+        )
+
+        self._extract_all_action = QAction("Extract &All...", self)
+        self._extract_all_action.setShortcut(QKeySequence("Ctrl+Shift+E"))
+        self._extract_all_action.setToolTip(
+            "Extract all entries from the active archive",
+        )
+        self._extract_all_action.triggered.connect(self._on_extract_all_action)
+
         self._close_tab_action = QAction("&Close Tab", self)
         self._close_tab_action.setShortcut(QKeySequence.StandardKey.Close)
         self._close_tab_action.triggered.connect(self._on_close_current_tab)
@@ -467,6 +637,10 @@ class MainWindow(QMainWindow):
         self._file_menu.addSeparator()
         self._file_menu.addAction(self._exit_action)
 
+        self._archive_menu = menu_bar.addMenu("&Archive")
+        self._archive_menu.addAction(self._extract_selected_action)
+        self._archive_menu.addAction(self._extract_all_action)
+
         self._view_menu = menu_bar.addMenu("&View")
         self._view_menu.addAction(self._log_dock.toggleViewAction())
 
@@ -477,6 +651,10 @@ class MainWindow(QMainWindow):
         self._main_toolbar.setObjectName("mainToolbar")
         self._main_toolbar.setMovable(False)
         self._main_toolbar.addAction(self._open_action)
+        self._main_toolbar.addSeparator()
+        self._main_toolbar.addAction(self._extract_selected_action)
+        self._main_toolbar.addAction(self._extract_all_action)
+        self._main_toolbar.addSeparator()
         self._main_toolbar.addAction(self._close_tab_action)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._main_toolbar)
 
@@ -542,6 +720,10 @@ class MainWindow(QMainWindow):
         has_tabs = self._tab_widget.count() > 0
         self._close_tab_action.setEnabled(tab is not None)
         self._close_all_action.setEnabled(has_tabs)
+        self._extract_all_action.setEnabled(tab is not None)
+        self._extract_selected_action.setEnabled(
+            tab is not None and tab.selected_node is not None,
+        )
         if tab is not None:
             self.setWindowTitle(f"{tab.session.source_label} — {APP_NAME}")
         else:
@@ -558,6 +740,30 @@ class MainWindow(QMainWindow):
         )
         return [Path(item) for item in selected]
 
+    def _prompt_extract_directory(self, title: str) -> Path | None:
+        """Display a native folder picker for archive or subtree extraction."""
+        selected = QFileDialog.getExistingDirectory(
+            self,
+            title,
+            self._settings.last_extract_dir,
+        )
+        return Path(selected) if selected else None
+
+    def _prompt_extract_file(self, default_filename: str) -> Path | None:
+        """Display a native Save File dialog for extracting a single archive entry."""
+        initial_path = (
+            str(Path(self._settings.last_extract_dir) / default_filename)
+            if self._settings.last_extract_dir
+            else default_filename
+        )
+        selected, _filter = QFileDialog.getSaveFileName(
+            self,
+            f"Extract '{default_filename}' As",
+            initial_path,
+            "All Files (*.*)",
+        )
+        return Path(selected) if selected else None
+
     def _show_error_dialog(self, title: str, error: ForgeError) -> None:
         """Display a structured error dialog with expandable technical detail."""
         box = QMessageBox(self)
@@ -572,6 +778,40 @@ class MainWindow(QMainWindow):
     def _on_tab_status_message(self, message: str) -> None:
         """Display a transient status message emitted by an archive tab."""
         self.statusBar().showMessage(message, 4_000)
+
+    @Slot(object)
+    def _on_tab_selection_changed(self, _node: object) -> None:
+        """Refresh selection-dependent toolbar and menu actions."""
+        self._update_tab_actions()
+
+    @Slot(object)
+    def _on_tab_extract_requested(self, node: object) -> None:
+        """Handle Extract Selected requests emitted from an ArchiveTab menu."""
+        tab = self.current_tab
+        if tab is None or not isinstance(node, TreeNode):
+            return
+        self.extract_node(tab, node)
+
+    @Slot()
+    def _on_extract_selected_action(self) -> None:
+        """Extract the currently selected file or folder in the active tab."""
+        tab = self.current_tab
+        if tab is None or tab.selected_node is None:
+            return
+        self.extract_node(tab, tab.selected_node)
+
+    @Slot()
+    def _on_extract_all_action(self) -> None:
+        """Prompt for a destination directory and extract the active archive."""
+        tab = self.current_tab
+        if tab is None:
+            return
+        dest_dir = self._prompt_extract_directory(
+            f"Extract All From '{tab.session.source_label}' To",
+        )
+        if dest_dir is None:
+            return
+        self.extract_all(tab, dest_dir)
 
     @Slot()
     def _show_about_dialog(self) -> None:
@@ -685,6 +925,9 @@ class MainWindow(QMainWindow):
             parent=self._tab_widget,
         )
         tab.status_message.connect(self._on_tab_status_message)
+        tab.selection_changed.connect(self._on_tab_selection_changed)
+        tab.extract_requested.connect(self._on_tab_extract_requested)
+        tab.extract_all_requested.connect(self._on_extract_all_action)
 
         tab_index = self._tab_widget.addTab(tab, result.session.source_label)
         self._tab_widget.setTabToolTip(tab_index, str(result.session.source_path))
@@ -736,6 +979,44 @@ class MainWindow(QMainWindow):
         path = self._open_jobs.pop(job_id, None)
         if path is not None:
             self._opening_keys.discard(_path_key(path))
+
+    @Slot(str, object)
+    def _on_extract_succeeded(self, job_id: str, result: object) -> None:
+        """Log and report successful archive, folder, or single-entry extraction."""
+        label = self._extract_jobs.get(job_id, "archive")
+        if isinstance(result, ExtractArchiveResult):
+            if result.filter_pattern:
+                summary = f"Extracted '{result.filter_pattern}' to: {result.output_dir}"
+            else:
+                summary = f"Extracted '{label}' to: {result.output_dir}"
+        elif isinstance(result, ExtractEntryResult):
+            size_text = format_byte_size(result.bytes_written)
+            summary = (
+                f"Extracted '{result.entry_name}' ({size_text}) "
+                f"to: {result.destination_file}"
+            )
+        else:
+            return
+
+        self.append_log(summary)
+        self.statusBar().showMessage(summary, 5_000)
+
+    @Slot(str, object)
+    def _on_extract_failed(self, _job_id: str, error: object) -> None:
+        """Display error feedback when an extraction worker fails."""
+        forge_err = (
+            error
+            if isinstance(error, ForgeError)
+            else ForgeError("Failed to extract archive content.", str(error))
+        )
+        self.append_log(str(forge_err), level="ERROR")
+        self.statusBar().showMessage(forge_err.user_message, 5_000)
+        self._show_error_dialog("Extraction Failed", forge_err)
+
+    @Slot(str)
+    def _on_extract_finished(self, job_id: str) -> None:
+        """Clean up extract-job tracking metadata once execution finishes."""
+        self._extract_jobs.pop(job_id, None)
 
 
 __all__ = ["MainWindow"]

@@ -48,10 +48,15 @@ jobs:
           python -m pip install -e ".[dev]"
 
       - name: Run Ruff lint checks
-        run: ruff check src tests
+        run: ruff check src tests packaging
+
+      - name: Verify Ruff code formatting
+        run: ruff format --check src tests packaging
 
       - name: Run strict mypy type checking
-        run: mypy
+        run: |
+          mypy
+          mypy packaging
 
       - name: Run pytest and doctests (headless Qt)
         env:

@@ -1,0 +1,102 @@
+# @file .github/workflows/release.yml
+# @brief Automated Windows standalone Nuitka release workflow for v* tags.
+#
+# Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
+# Part of the Lord of the Mods Forge (lotm-forge) project.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows-release:
+    name: Build Windows x64 Standalone
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: pyproject.toml
+
+      - name: Install package, dev, and build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,build]"
+
+      - name: Verify release tag matches package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          $tagVersion = "${{ github.ref_name }}".TrimStart("v")
+          $pkgVersion = (python -c "import lotm_forge; print(lotm_forge.__version__)").Trim()
+          if ($tagVersion -ne $pkgVersion) {
+            throw "Tag version '$tagVersion' does not match package version '$pkgVersion'."
+          }
+
+      - name: Run lint, formatting, typing, and test gates
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONFAULTHANDLER: "1"
+        run: |
+          ruff check src tests packaging
+          ruff format --check src tests packaging
+          mypy
+          mypy packaging
+          pytest --doctest-modules src/lotm_forge tests --cov=lotm_forge --cov-report=term-missing
+
+      - name: Build standalone Windows bundle with Nuitka
+        run: python packaging/build_nuitka.py --clean --remove-build --zip
+
+      - name: Verify bundle artifacts and generate SHA-256 checksums
+        run: |
+          $exePath = "dist/nuitka/entry_point.dist/lotm-forge.exe"
+          if (-not (Test-Path $exePath)) {
+            throw "Expected standalone executable not found at $exePath"
+          }
+          $zipFiles = @(Get-ChildItem -Path "dist" -Filter "lotm-forge-*-win64.zip")
+          if ($zipFiles.Count -ne 1) {
+            throw "Expected 1 release zip in dist/, found $($zipFiles.Count)."
+          }
+          $zip = $zipFiles[0]
+          $hash = (Get-FileHash -Path $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($zip.Name)" | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ascii
+          Get-Content "dist/SHA256SUMS.txt"
+
+      - name: Upload Windows standalone artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: lotm-forge-win64
+          path: |
+            dist/lotm-forge-*-win64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $zip = (Get-ChildItem -Path "dist" -Filter "lotm-forge-*-win64.zip")[0].FullName
+          gh release create "${{ github.ref_name }}" "$zip" "dist/SHA256SUMS.txt" `
+            --title "Lord of the Mods Forge ${{ github.ref_name }}" `
+            --generate-notes]

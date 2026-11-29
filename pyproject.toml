@@ -74,7 +74,7 @@ lotm_forge = ["ui/resources/themes/*.qss"]
 [tool.ruff]
 target-version = "py312"
 line-length = 88
-src = ["src", "tests"]
+src = ["src", "tests", "packaging"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
@@ -97,3 +97,4 @@ branch = true
 
 [tool.coverage.report]
 show_missing = true
+fail_under = 95

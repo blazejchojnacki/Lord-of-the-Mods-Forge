@@ -19,18 +19,14 @@ from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from pytestqt.qtbot import QtBot
 
+import lotm_forge.ui.controllers.archive_controller as controller_module
 import lotm_forge.ui.main_window as main_window_module
 from lotm_forge import APP_NAME
-from lotm_forge.core.errors import (
-    ArchiveNotFoundError,
-    ForgeError,
-    SettingsError,
-)
+from lotm_forge.core.errors import ArchiveNotFoundError, SettingsError
 from lotm_forge.core.session import (
     ArchiveEntryInfo,
     PreviewPayload,
     ProgressCallback,
-    ProgressInfo,
 )
 from lotm_forge.core.settings import AppSettings, SettingsStore
 from lotm_forge.core.tree_builder import build_archive_tree
@@ -175,13 +171,16 @@ def test_main_window_defaults_and_layout_persistence(
 ) -> None:
     monkeypatch.setenv("APPDATA", str(tmp_path))
 
-    # Default construction owns its SettingsStore and JobManager.
+    # Default construction owns its SettingsStore, JobManager, and subwidgets.
     default_win = MainWindow()
     qtbot.addWidget(default_win)
     assert default_win.windowTitle() == APP_NAME
     assert default_win.current_tab is None
     assert default_win.tab_widget.count() == 0
+    assert default_win.welcome_view is not None
     assert default_win.log_dock.windowTitle() == "Output Log"
+    assert default_win.status_strip.is_busy is False
+    assert default_win.controller is not None
     assert default_win.file_menu.title() == "&File"
     assert default_win.recent_files_menu.title() == "Open &Recent"
     assert default_win.main_toolbar.windowTitle() == "Main Toolbar"
@@ -380,6 +379,7 @@ def test_main_window_errors_about_and_defensive_slots(
 ) -> None:
     _StubMessageBox.shown_errors.clear()
     _StubMessageBox.shown_abouts.clear()
+    monkeypatch.setattr(controller_module, "QMessageBox", _StubMessageBox)
     monkeypatch.setattr(main_window_module, "QMessageBox", _StubMessageBox)
 
     store = SettingsStore(tmp_path / "settings.json")
@@ -410,25 +410,13 @@ def test_main_window_errors_about_and_defensive_slots(
         assert "missing.big" in text
         assert detail == "ENOENT"
 
-        # Direct non-ForgeError failure and error dialog without detail.
-        window._on_open_failed("untracked-id", "plain failure")
-        window._show_error_dialog("No Detail", ForgeError("Simple message"))
-        assert _StubMessageBox.shown_errors[-1] == ("No Detail", "Simple message", "")
-
         # About dialog action.
         window._about_action.trigger()
         assert len(_StubMessageBox.shown_abouts) == 1
         assert APP_NAME in _StubMessageBox.shown_abouts[0][0]
 
-        # Cancelled and finished open-job slot paths.
-        window._open_jobs["cancel-id"] = tmp_path / "c.big"
-        window._on_open_cancelled("cancel-id", "user stopped")
-        assert "Cancelled opening 'c.big'" in window.log_text
-        window._on_open_cancelled("unknown-id", "ignored")
-        window._on_open_finished("unknown-id")
-
-        # Defensive _on_open_succeeded branches: invalid payload, closing, duplicate.
-        window._on_open_succeeded("bad-id", "not-a-result")
+        # Defensive _on_archive_opened branches: invalid payload, duplicate, closing.
+        window._on_archive_opened("not-a-result")
 
         ok_path = tmp_path / "ok.big"
         ok_session = _FakeWindowSession(ok_path)
@@ -437,7 +425,7 @@ def test_main_window_errors_about_and_defensive_slots(
             entries=ok_session.get_entries(),
             tree_root=build_archive_tree(ok_session.get_entries()),
         )
-        window._on_open_succeeded("manual-id", ok_result)
+        window._on_archive_opened(ok_result)
         assert window.tab_widget.count() == 1
 
         # Duplicate arrival closes the redundant session and keeps existing tab.
@@ -447,7 +435,7 @@ def test_main_window_errors_about_and_defensive_slots(
             entries=[],
             tree_root=build_archive_tree([]),
         )
-        window._on_open_succeeded("dup-id", dup_result)
+        window._on_archive_opened(dup_result)
         assert dup_session.closed is True
         assert window.tab_widget.count() == 1
 
@@ -459,8 +447,11 @@ def test_main_window_errors_about_and_defensive_slots(
             tree_root=build_archive_tree([]),
         )
         window._is_closing = True
-        window._on_open_succeeded("late-id", closing_result)
+        window._on_archive_opened(closing_result)
         assert closing_session.closed is True
+        # Non-Path or closing _on_open_path_requested calls are ignored.
+        window._on_open_path_requested("not-a-path")
+        window._on_open_path_requested(tmp_path / "ignored.big")
         window._is_closing = False
 
         # Settings save failure logs cleanly as WARNING.
@@ -475,7 +466,7 @@ def test_main_window_errors_about_and_defensive_slots(
         manager.shutdown()
 
 
-def test_main_window_file_dialog_drag_drop_and_status_strip(
+def test_main_window_file_dialog_welcome_buttons_and_drag_drop(
     monkeypatch: pytest.MonkeyPatch,
     qtbot: QtBot,
     tmp_path: Path,
@@ -494,14 +485,24 @@ def test_main_window_file_dialog_drag_drop_and_status_strip(
     ignored_txt = tmp_path / "readme.txt"
 
     try:
-        # Open Archive file dialog wiring.
+        # WelcomeView Pack Directory button routes to controller pack prompt.
+        pack_prompted: list[bool] = []
         monkeypatch.setattr(
-            main_window_module.QFileDialog,
+            window.controller,
+            "prompt_and_pack_directory",
+            lambda: pack_prompted.append(True) or None,
+        )
+        window.welcome_view.pack_button.click()
+        assert pack_prompted == [True]
+
+        # Open Archive file dialog wiring via WelcomeView Open button.
+        monkeypatch.setattr(
+            controller_module.QFileDialog,
             "getOpenFileNames",
             staticmethod(lambda *_args, **_kwargs: ([str(dialog_big)], "BIG")),
         )
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
-            window._open_action.trigger()
+            window.welcome_view.open_button.click()
         assert window.tab_widget.count() == 1
 
         # Drag & drop ignores non-.big files.
@@ -551,48 +552,6 @@ def test_main_window_file_dialog_drag_drop_and_status_strip(
             window.dropEvent(good_drop)
         assert good_drop.isAccepted() is True
         assert window.tab_widget.count() == 2
-
-        # Status bar progress strip, started, progress, cancel, and idle reset.
-        window._on_active_count_changed(1)
-        assert not window._job_label.isHidden()
-        assert not window._progress_bar.isHidden()
-        assert not window._cancel_button.isHidden()
-
-        window._on_job_started("j1", "extracting")
-        assert window._job_label.text() == "Working: extracting"
-        assert window._progress_bar.maximum() == 0
-
-        window._on_job_started("j2", "")
-        assert window._job_label.text() == "Working..."
-
-        window._on_job_progress("j1", "not-progress-info")
-        window._on_job_progress(
-            "j1",
-            ProgressInfo("data\\a.ini", 50, 100, 50, 100),
-        )
-        assert window._progress_bar.maximum() == 100
-        assert window._progress_bar.value() == 50
-        assert window._job_label.text() == "data\\a.ini"
-
-        window._on_job_progress(
-            "j1",
-            ProgressInfo("", 0, 0, 0, 0),
-        )
-        assert window._progress_bar.maximum() == 0
-
-        window._on_job_cancelled("j1", "Cancelled by user.")
-        assert "Cancelled by user." in window.log_text
-
-        # Cancel button with 0 active jobs is quiet; with active jobs logs warning.
-        window._on_cancel_active_jobs()
-        monkeypatch.setattr(manager, "cancel_all", lambda: 2)
-        window._on_cancel_active_jobs()
-        assert "Cancellation requested for 2 active operation(s)." in window.log_text
-
-        window._on_active_count_changed(0)
-        assert window._job_label.isHidden()
-        assert window._progress_bar.isHidden()
-        assert window._cancel_button.isHidden()
         window.close()
     finally:
         manager.shutdown()

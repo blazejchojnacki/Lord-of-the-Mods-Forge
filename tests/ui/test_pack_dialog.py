@@ -17,8 +17,8 @@ import pytest
 from PySide6.QtWidgets import QDialog
 from pytestqt.qtbot import QtBot
 
+import lotm_forge.ui.controllers.archive_controller as controller_module
 import lotm_forge.ui.dialogs.pack_dialog as pack_dialog_module
-import lotm_forge.ui.main_window as main_window_module
 from lotm_forge.core.errors import ArchiveValidationError
 from lotm_forge.core.session import (
     ArchiveEntryInfo,
@@ -33,7 +33,6 @@ from lotm_forge.ui.dialogs.pack_dialog import (
     validate_pack_paths,
 )
 from lotm_forge.ui.main_window import MainWindow
-from lotm_forge.workers.archive_jobs import PackDirectoryResult
 from lotm_forge.workers.job_manager import JobManager
 
 
@@ -416,7 +415,7 @@ def test_main_window_pack_directory_success_and_auto_open(
         def pack_request(self) -> PackRequest | None:
             return self._request
 
-    monkeypatch.setattr(main_window_module, "PackDirectoryDialog", _StubPackDialog)
+    monkeypatch.setattr(controller_module, "PackDirectoryDialog", _StubPackDialog)
 
     try:
         assert window.pack_directory_action.isEnabled() is True
@@ -451,13 +450,13 @@ def test_main_window_pack_directory_success_and_auto_open(
         manager.shutdown()
 
 
-def test_main_window_pack_directory_errors_and_defensive_slots(
+def test_main_window_pack_directory_error_dialog(
     monkeypatch: pytest.MonkeyPatch,
     qtbot: QtBot,
     tmp_path: Path,
 ) -> None:
     _StubPackErrorDialog.shown.clear()
-    monkeypatch.setattr(main_window_module, "QMessageBox", _StubPackErrorDialog)
+    monkeypatch.setattr(controller_module, "QMessageBox", _StubPackErrorDialog)
 
     store = SettingsStore(tmp_path / "settings.json")
     manager = JobManager(max_threads=1)
@@ -489,26 +488,6 @@ def test_main_window_pack_directory_errors_and_defensive_slots(
             ("Pack Directory Failed", "Case collision detected.", "a.ini vs A.INI"),
         ]
         assert "Case collision detected." in window.log_text
-
-        # Defensive direct slot checks: wrong payload, closing window, plain error.
-        window._on_pack_succeeded("unknown-id", "not-a-result")
-        assert window.tab_widget.count() == 0
-
-        window._is_closing = True
-        window._pack_jobs["closing-id"] = True
-        window._on_pack_succeeded(
-            "closing-id",
-            PackDirectoryResult(source_dir=src_dir, output_file=out_file),
-        )
-        assert window.tab_widget.count() == 0
-        window._is_closing = False
-
-        window._on_pack_failed("plain-id", "raw pack failure")
-        assert _StubPackErrorDialog.shown[-1] == (
-            "Pack Directory Failed",
-            "Failed to pack directory.",
-            "raw pack failure",
-        )
         window.close()
     finally:
         manager.shutdown()

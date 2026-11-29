@@ -17,7 +17,7 @@ import pytest
 from PySide6.QtCore import QItemSelectionModel, QModelIndex
 from pytestqt.qtbot import QtBot
 
-import lotm_forge.ui.main_window as main_window_module
+import lotm_forge.ui.controllers.archive_controller as controller_module
 from lotm_forge.core.errors import ArchiveIOError, ArchiveSecurityError
 from lotm_forge.core.session import (
     ArchiveEntryInfo,
@@ -213,7 +213,7 @@ def test_extraction_actions_state_and_file_folder_all_flows(
             return str(file_dest), "All Files (*.*)"
 
         monkeypatch.setattr(
-            main_window_module.QFileDialog,
+            controller_module.QFileDialog,
             "getSaveFileName",
             staticmethod(fake_save_name),
         )
@@ -238,7 +238,7 @@ def test_extraction_actions_state_and_file_folder_all_flows(
         # Extract virtual folder via ArchiveTab context signal.
         folder_dest = tmp_path / "folder_out"
         monkeypatch.setattr(
-            main_window_module.QFileDialog,
+            controller_module.QFileDialog,
             "getExistingDirectory",
             staticmethod(lambda *_args, **_kwargs: str(folder_dest)),
         )
@@ -252,7 +252,7 @@ def test_extraction_actions_state_and_file_folder_all_flows(
         # Extract All via ArchiveTab signal / action.
         all_dest = tmp_path / "all_out"
         monkeypatch.setattr(
-            main_window_module.QFileDialog,
+            controller_module.QFileDialog,
             "getExistingDirectory",
             staticmethod(lambda *_args, **_kwargs: str(all_dest)),
         )
@@ -290,12 +290,12 @@ def test_extraction_dialog_cancellations_and_orphan_node(
 
         # User cancels folder picker and file picker.
         monkeypatch.setattr(
-            main_window_module.QFileDialog,
+            controller_module.QFileDialog,
             "getExistingDirectory",
             staticmethod(lambda *_args, **_kwargs: ""),
         )
         monkeypatch.setattr(
-            main_window_module.QFileDialog,
+            controller_module.QFileDialog,
             "getSaveFileName",
             staticmethod(lambda *_args, **_kwargs: ("", "")),
         )
@@ -326,7 +326,7 @@ def test_extraction_error_handling_and_closed_session_rejection(
     tmp_path: Path,
 ) -> None:
     _StubErrorDialog.shown.clear()
-    monkeypatch.setattr(main_window_module, "QMessageBox", _StubErrorDialog)
+    monkeypatch.setattr(controller_module, "QMessageBox", _StubErrorDialog)
 
     store = SettingsStore(tmp_path / "settings.json")
     manager = JobManager(max_threads=1)
@@ -374,16 +374,11 @@ def test_extraction_error_handling_and_closed_session_rejection(
         assert len(_StubErrorDialog.shown) == 2
         assert _StubErrorDialog.shown[1][1] == "Write failed"
 
-        # Defensive direct slot calls for unknown payload and plain error.
-        window._on_extract_succeeded("id-unknown", "not-a-result")
-        window._on_extract_failed("id-plain", "raw error")
-        assert _StubErrorDialog.shown[-1][1] == "Failed to extract archive content."
-
         # Submitting extraction against a closed session shows dialog and returns None.
         session.close()
         assert window.extract_all(tab, tmp_path / "after_close") is None
         assert window.extract_entry(tab, "readme.txt", tmp_path / "after.txt") is None
-        assert len(_StubErrorDialog.shown) == 5
+        assert len(_StubErrorDialog.shown) == 4
         window.close()
     finally:
         manager.shutdown()

@@ -9,6 +9,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+from lotm import __version__ as LOTM_VERSION
+
 from .errors import (
     ArchiveError,
     ArchiveFormatError,
@@ -48,6 +50,7 @@ from .tree_builder import (
 __all__ = [
     "DEFAULT_PREVIEW_MAX_HEX_BYTES",
     "DEFAULT_PREVIEW_MAX_TEXT_BYTES",
+    "LOTM_VERSION",
     "MAX_RECENT_FILES",
     "AppSettings",
     "ArchiveEntryInfo",

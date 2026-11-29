@@ -14,7 +14,6 @@ import logging
 import os
 from pathlib import Path
 
-from lotm import __version__ as lotm_version
 from PySide6.QtCore import QByteArray, QMimeData, Qt, Slot
 from PySide6.QtGui import (
     QAction,
@@ -34,6 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from lotm_forge import APP_NAME, __version__
+from lotm_forge.core import LOTM_VERSION
 from lotm_forge.core.errors import SettingsError
 from lotm_forge.core.settings import AppSettings, SettingsStore
 from lotm_forge.core.tree_builder import TreeNode
@@ -662,7 +662,7 @@ class MainWindow(QMainWindow):
             self,
             f"About {APP_NAME}",
             f"<b>{APP_NAME}</b> v{__version__}<br>"
-            f"Powered by <b>lotm</b> v{lotm_version}<br><br>"
+            f"Powered by <b>lotm</b> v{LOTM_VERSION}<br><br>"
             "BFME modding workbench for EA BIG4 archives.<br>"
             "Licensed under GNU GPL v3.0 or later.",
         )

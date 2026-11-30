@@ -127,6 +127,7 @@ def test_build_nuitka_command_variants(tmp_path: Path) -> None:
     assert "--include-package=lotm" in cmd
     assert "--include-package=lotm_forge" in cmd
     assert "--include-package-data=lotm_forge.ui.resources.themes:*.qss" in cmd
+    assert "--include-package-data=lotm_forge.ui.resources.icons:*.ico" in cmd
     assert f"--output-dir={out_dir}" in cmd
     assert f"--output-filename={APP_SHORT_NAME}.exe" in cmd
     assert f"--product-name={APP_NAME}" in cmd
@@ -412,3 +413,18 @@ def test_main_parses_cli_flags_and_invokes_run_build(
     assert cfg.remove_build is True
     assert cfg.create_zip is True
     assert cfg.dry_run is True
+
+
+def test_resolve_icon_path_defaults_and_override(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    explicit = tmp_path / "custom.ico"
+    assert build_nuitka.resolve_icon_path(explicit) == explicit.resolve()
+
+    default_icon = tmp_path / "icon.ico"
+    monkeypatch.setattr(build_nuitka, "DEFAULT_ICON_PATH", default_icon)
+    assert build_nuitka.resolve_icon_path(None) is None
+
+    default_icon.write_bytes(b"\x00\x00\x01\x00")
+    assert build_nuitka.resolve_icon_path(None) == default_icon

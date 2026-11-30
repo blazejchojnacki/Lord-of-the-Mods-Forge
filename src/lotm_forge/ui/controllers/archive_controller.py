@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox, QWidget
 from lotm_forge.core.errors import ArchiveNotFoundError, ForgeError
 from lotm_forge.core.settings import AppSettings
 from lotm_forge.core.tree_builder import TreeNode
+from lotm_forge.core.write_guard import WritePathGuard
 from lotm_forge.ui.dialogs.pack_dialog import PackDirectoryDialog, PackRequest
 from lotm_forge.ui.models.archive_tree_model import format_byte_size
 from lotm_forge.workers.archive_jobs import (
@@ -63,6 +64,8 @@ class ArchiveController(QObject):
         Shared background thread-pool manager used to schedule archive jobs.
     settings : AppSettings
         Mutable application settings updated with recent paths and directories.
+    write_guard : WritePathGuard | None, default=None
+        Shared filesystem conflict guard; created internally if ``None``.
     dialog_parent : QWidget | None, default=None
         Parent widget for native file pickers, error dialogs, and pack dialog.
     session_factory : SessionFactory | None, default=None
@@ -100,6 +103,7 @@ class ArchiveController(QObject):
         job_manager: JobManager,
         settings: AppSettings,
         *,
+        write_guard: WritePathGuard | None = None,
         dialog_parent: QWidget | None = None,
         session_factory: SessionFactory | None = None,
         pack_fn: PackCallable | None = None,
@@ -108,15 +112,23 @@ class ArchiveController(QObject):
         super().__init__(parent)
         self._job_manager = job_manager
         self._settings = settings
+        self._write_guard = write_guard if write_guard is not None else WritePathGuard()
         self._dialog_parent = dialog_parent
         self._session_factory = session_factory
         self._pack_fn = pack_fn
 
         self._open_jobs: dict[str, Path] = {}
+        self._open_leases: dict[str, str] = {}
         self._opening_keys: set[str] = set()
         self._extract_jobs: dict[str, str] = {}
         self._pack_jobs: dict[str, bool] = {}
+        self._write_leases: dict[str, str] = {}
         self._is_closing = False
+
+    @property
+    def write_guard(self) -> WritePathGuard:
+        """Active filesystem write-path conflict guard."""
+        return self._write_guard
 
     @property
     def is_closing(self) -> bool:
@@ -155,11 +167,19 @@ class ArchiveController(QObject):
         Returns
         -------
         JobHandle | None
-            Submitted job handle, or ``None`` if the same archive is already loading.
+            Submitted job handle, or ``None`` if already loading or blocked.
         """
         path = Path(file_path)
         key = normalize_path_key(path)
         if key in self._opening_keys:
+            return None
+
+        try:
+            open_lease_id = self._write_guard.acquire_open_archive(path)
+        except ForgeError as exc:
+            self.log_message.emit(str(exc), "ERROR")
+            self.status_message.emit(exc.user_message, 5_000)
+            self.show_error_dialog("Open Archive Failed", exc)
             return None
 
         job = OpenArchiveJob(path, session_factory=self._session_factory)
@@ -170,9 +190,22 @@ class ArchiveController(QObject):
         job.signals.finished.connect(self._on_open_finished, queued)
 
         self._open_jobs[job.job_id] = path
+        self._open_leases[job.job_id] = open_lease_id
         self._opening_keys.add(key)
+        try:
+            handle = self._job_manager.submit(job)
+        except ForgeError as exc:
+            self._open_jobs.pop(job.job_id, None)
+            self._open_leases.pop(job.job_id, None)
+            self._opening_keys.discard(key)
+            self._write_guard.release_open_archive(open_lease_id)
+            self.log_message.emit(str(exc), "ERROR")
+            self.status_message.emit(exc.user_message, 5_000)
+            self.show_error_dialog("Open Archive Failed", exc)
+            return None
+
         self.log_message.emit(f"Opening archive: {path}", "INFO")
-        return self._job_manager.submit(job)
+        return handle
 
     def extract_all(
         self,
@@ -196,9 +229,22 @@ class ArchiveController(QObject):
         Returns
         -------
         JobHandle | None
-            Submitted `ExtractArchiveJob` handle, or ``None`` if submission failed.
+            Submitted `ExtractArchiveJob` handle, or ``None`` if blocked or failed.
         """
         dest_dir = Path(output_dir)
+        label = filter_pattern if filter_pattern else session.source_label
+        try:
+            write_lease_id = self._write_guard.acquire_write(
+                dest_dir,
+                kind="directory",
+                description=f"extracting '{label}'",
+            )
+        except ForgeError as exc:
+            self.log_message.emit(str(exc), "ERROR")
+            self.status_message.emit(exc.user_message, 5_000)
+            self.show_error_dialog("Extraction Failed", exc)
+            return None
+
         job = ExtractArchiveJob(
             session,
             dest_dir,
@@ -209,12 +255,13 @@ class ArchiveController(QObject):
         job.signals.failed.connect(self._on_extract_failed, queued)
         job.signals.finished.connect(self._on_extract_finished, queued)
 
-        label = filter_pattern if filter_pattern else session.source_label
         self._extract_jobs[job.job_id] = label
+        self._write_leases[job.job_id] = write_lease_id
         try:
             handle = self._job_manager.submit(job)
         except ForgeError as exc:
             self._extract_jobs.pop(job.job_id, None)
+            self._release_write_lease(job.job_id)
             self.log_message.emit(str(exc), "ERROR")
             self.status_message.emit(exc.user_message, 5_000)
             self.show_error_dialog("Extraction Failed", exc)
@@ -246,9 +293,21 @@ class ArchiveController(QObject):
         Returns
         -------
         JobHandle | None
-            Submitted `ExtractEntryJob` handle, or ``None`` if submission failed.
+            Submitted `ExtractEntryJob` handle, or ``None`` if blocked or failed.
         """
         dest_file = Path(destination_file)
+        try:
+            write_lease_id = self._write_guard.acquire_write(
+                dest_file,
+                kind="file",
+                description=f"extracting '{entry_name}'",
+            )
+        except ForgeError as exc:
+            self.log_message.emit(str(exc), "ERROR")
+            self.status_message.emit(exc.user_message, 5_000)
+            self.show_error_dialog("Extraction Failed", exc)
+            return None
+
         job = ExtractEntryJob(session, entry_name, dest_file)
         queued = Qt.ConnectionType.QueuedConnection
         job.signals.succeeded.connect(self._on_extract_succeeded, queued)
@@ -256,10 +315,12 @@ class ArchiveController(QObject):
         job.signals.finished.connect(self._on_extract_finished, queued)
 
         self._extract_jobs[job.job_id] = entry_name
+        self._write_leases[job.job_id] = write_lease_id
         try:
             handle = self._job_manager.submit(job)
         except ForgeError as exc:
             self._extract_jobs.pop(job.job_id, None)
+            self._release_write_lease(job.job_id)
             self.log_message.emit(str(exc), "ERROR")
             self.status_message.emit(exc.user_message, 5_000)
             self.show_error_dialog("Extraction Failed", exc)
@@ -340,7 +401,7 @@ class ArchiveController(QObject):
         output_file: str | os.PathLike[str],
         *,
         open_after_pack: bool = False,
-    ) -> JobHandle:
+    ) -> JobHandle | None:
         """
         Submit a background job packing `source_dir` into an EA BIG4 archive.
 
@@ -355,11 +416,24 @@ class ArchiveController(QObject):
 
         Returns
         -------
-        JobHandle
-            Handle tracking the submitted `PackDirectoryJob`.
+        JobHandle | None
+            Handle tracking the submitted `PackDirectoryJob`, or ``None`` if
+            blocked by an active path conflict or submission failure.
         """
         src_path = Path(source_dir)
         out_path = Path(output_file)
+        try:
+            write_lease_id = self._write_guard.acquire_write(
+                out_path,
+                kind="file",
+                description=f"packing '{src_path.name}'",
+            )
+        except ForgeError as exc:
+            self.log_message.emit(str(exc), "ERROR")
+            self.status_message.emit(exc.user_message, 5_000)
+            self.show_error_dialog("Pack Directory Failed", exc)
+            return None
+
         job = PackDirectoryJob(src_path, out_path, pack_fn=self._pack_fn)
         queued = Qt.ConnectionType.QueuedConnection
         job.signals.succeeded.connect(self._on_pack_succeeded, queued)
@@ -367,11 +441,22 @@ class ArchiveController(QObject):
         job.signals.finished.connect(self._on_pack_finished, queued)
 
         self._pack_jobs[job.job_id] = open_after_pack
+        self._write_leases[job.job_id] = write_lease_id
+        try:
+            handle = self._job_manager.submit(job)
+        except ForgeError as exc:
+            self._pack_jobs.pop(job.job_id, None)
+            self._release_write_lease(job.job_id)
+            self.log_message.emit(str(exc), "ERROR")
+            self.status_message.emit(exc.user_message, 5_000)
+            self.show_error_dialog("Pack Directory Failed", exc)
+            return None
+
         self._settings.last_pack_source_dir = str(src_path)
         self._settings.last_pack_output_dir = str(out_path.parent)
         self.settings_changed.emit()
         self.log_message.emit(f"Packing '{src_path}' into: {out_path}", "INFO")
-        return self._job_manager.submit(job)
+        return handle
 
     def prompt_and_pack_directory(self) -> JobHandle | None:
         """
@@ -446,6 +531,12 @@ class ArchiveController(QObject):
             box.setDetailedText(error.detail)
         box.exec()
 
+    def _release_write_lease(self, job_id: str) -> None:
+        """Release any active write-path guard lease bound to `job_id`."""
+        lease_id = self._write_leases.pop(job_id, None)
+        if lease_id is not None:
+            self._write_guard.release_write(lease_id)
+
     @Slot(str, object)
     def _on_open_succeeded(self, job_id: str, result: object) -> None:
         """Update settings and emit `archive_opened` when an open job finishes."""
@@ -500,10 +591,13 @@ class ArchiveController(QObject):
 
     @Slot(str)
     def _on_open_finished(self, job_id: str) -> None:
-        """Clean up open-job tracking entries once execution completes."""
+        """Clean up open-job tracking entries and opening path lease."""
         path = self._open_jobs.pop(job_id, None)
         if path is not None:
             self._opening_keys.discard(normalize_path_key(path))
+        lease_id = self._open_leases.pop(job_id, None)
+        if lease_id is not None:
+            self._write_guard.release_open_archive(lease_id)
 
     @Slot(str, object)
     def _on_extract_succeeded(self, job_id: str, result: object) -> None:
@@ -540,8 +634,9 @@ class ArchiveController(QObject):
 
     @Slot(str)
     def _on_extract_finished(self, job_id: str) -> None:
-        """Clean up extract-job tracking metadata once execution finishes."""
+        """Clean up extract-job tracking metadata and write lease."""
         self._extract_jobs.pop(job_id, None)
+        self._release_write_lease(job_id)
 
     @Slot(str, object)
     def _on_pack_succeeded(self, job_id: str, result: object) -> None:
@@ -550,6 +645,8 @@ class ArchiveController(QObject):
         if not isinstance(result, PackDirectoryResult):
             return
 
+        # Release the write lease before triggering auto-open so opening succeeds.
+        self._release_write_lease(job_id)
         summary = f"Packed '{result.source_dir.name}' into: {result.output_file}"
         self.log_message.emit(summary, "INFO")
         self.status_message.emit(summary, 5_000)
@@ -570,8 +667,9 @@ class ArchiveController(QObject):
 
     @Slot(str)
     def _on_pack_finished(self, job_id: str) -> None:
-        """Clean up pack-job tracking metadata once execution finishes."""
+        """Clean up pack-job tracking metadata and write lease."""
         self._pack_jobs.pop(job_id, None)
+        self._release_write_lease(job_id)
 
 
 __all__ = [

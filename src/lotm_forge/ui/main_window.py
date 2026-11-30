@@ -34,10 +34,12 @@ from PySide6.QtWidgets import (
 
 from lotm_forge import APP_NAME, __version__
 from lotm_forge.core import LOTM_VERSION
-from lotm_forge.core.errors import SettingsError
+from lotm_forge.core.errors import ForgeError, SettingsError
 from lotm_forge.core.settings import AppSettings, SettingsStore
 from lotm_forge.core.tree_builder import TreeNode
+from lotm_forge.core.write_guard import WritePathGuard
 from lotm_forge.workers.archive_jobs import (
+    ExtractableArchiveSession,
     OpenArchiveResult,
     PackCallable,
     SessionFactory,
@@ -85,6 +87,8 @@ class MainWindow(QMainWindow):
     preview_registry : PreviewRegistry | None, default=None
         Extension-based preview viewer registry; defaults to the built-in
         text and hex registry configured from user settings.
+    write_guard : WritePathGuard | None, default=None
+        Optional filesystem conflict guard shared with `ArchiveController`.
     session_factory : SessionFactory | None, default=None
         Optional archive session factory forwarded to `ArchiveController`.
     pack_fn : PackCallable | None, default=None
@@ -99,6 +103,7 @@ class MainWindow(QMainWindow):
         settings_store: SettingsStore | None = None,
         job_manager: JobManager | None = None,
         preview_registry: PreviewRegistry | None = None,
+        write_guard: WritePathGuard | None = None,
         session_factory: SessionFactory | None = None,
         pack_fn: PackCallable | None = None,
         parent: QWidget | None = None,
@@ -120,15 +125,19 @@ class MainWindow(QMainWindow):
                 max_hex_bytes=self._settings.preview_max_hex_bytes,
             )
         )
+        self._write_guard = write_guard if write_guard is not None else WritePathGuard()
         self._controller = ArchiveController(
             self._job_manager,
             self._settings,
+            write_guard=self._write_guard,
             dialog_parent=self,
             session_factory=session_factory,
             pack_fn=pack_fn,
             parent=self,
         )
         self._tabs_by_key: dict[str, ArchiveTab] = {}
+        self._tab_leases: dict[str, str] = {}
+        self._closing_leases: list[tuple[str, ExtractableArchiveSession]] = []
         self._is_closing = False
 
         self.setWindowTitle(APP_NAME)
@@ -156,6 +165,11 @@ class MainWindow(QMainWindow):
     def preview_registry(self) -> PreviewRegistry:
         """Active extension-based preview registry shared across tabs."""
         return self._preview_registry
+
+    @property
+    def write_guard(self) -> WritePathGuard:
+        """Shared filesystem conflict guard tracking open tabs and writes."""
+        return self._write_guard
 
     @property
     def controller(self) -> ArchiveController:
@@ -296,7 +310,7 @@ class MainWindow(QMainWindow):
         output_file: str | os.PathLike[str],
         *,
         open_after_pack: bool = False,
-    ) -> JobHandle:
+    ) -> JobHandle | None:
         """Delegate directory packing to `ArchiveController`."""
         return self._controller.pack_directory(
             source_dir,
@@ -325,6 +339,7 @@ class MainWindow(QMainWindow):
         widget.cancel_pending_preview()
         key = normalize_path_key(widget.session.source_path)
         self._tabs_by_key.pop(key, None)
+        lease_id = self._tab_leases.pop(key, None)
         self._tab_widget.removeTab(index)
         widget.setParent(None)
         widget.deleteLater()
@@ -334,8 +349,12 @@ class MainWindow(QMainWindow):
             cancel_active=True,
         )
         if closed_now:
+            if lease_id is not None:
+                self._write_guard.release_open_archive(lease_id)
             self.append_log(f"Closed archive: {widget.session.source_label}")
         else:
+            if lease_id is not None:
+                self._closing_leases.append((lease_id, widget.session))
             self.append_log(
                 f"Closing '{widget.session.source_label}' after active jobs finish...",
             )
@@ -376,6 +395,7 @@ class MainWindow(QMainWindow):
         self.close_all_tabs()
         if self._owns_job_manager:
             self._job_manager.shutdown()
+        self._release_closed_session_leases()
         super().closeEvent(event)
 
     def _build_central_widget(self) -> None:
@@ -496,12 +516,27 @@ class MainWindow(QMainWindow):
         self._status_strip.log_message.connect(self._log_dock.append_log)
         self._status_strip.status_message.connect(self._on_status_message)
 
+        self._job_manager.session_closed.connect(
+            self._release_closed_session_leases,
+        )
+
         self._controller.archive_opened.connect(self._on_archive_opened)
         self._controller.open_path_requested.connect(self._on_open_path_requested)
         self._controller.recent_files_changed.connect(self._rebuild_recent_menu)
         self._controller.settings_changed.connect(self._save_settings)
         self._controller.log_message.connect(self._log_dock.append_log)
         self._controller.status_message.connect(self._on_status_message)
+
+    @Slot()
+    def _release_closed_session_leases(self) -> None:
+        """Release open-archive guard leases whose deferred sessions have closed."""
+        remaining: list[tuple[str, ExtractableArchiveSession]] = []
+        for lease_id, session in self._closing_leases:
+            if session.closed:
+                self._write_guard.release_open_archive(lease_id)
+            else:
+                remaining.append((lease_id, session))
+        self._closing_leases = remaining
 
     @Slot()
     def _rebuild_recent_menu(self) -> None:
@@ -609,6 +644,16 @@ class MainWindow(QMainWindow):
             self._tab_widget.setCurrentWidget(existing)
             return
 
+        try:
+            lease_id = self._write_guard.acquire_open_archive(
+                result.session.source_path,
+            )
+        except ForgeError as exc:
+            self._job_manager.request_close_session(result.session)
+            self.append_log(str(exc), level="ERROR")
+            self.statusBar().showMessage(exc.user_message, 5_000)
+            return
+
         tab = ArchiveTab(
             result.session,
             result.tree_root,
@@ -624,6 +669,7 @@ class MainWindow(QMainWindow):
         tab_index = self._tab_widget.addTab(tab, result.session.source_label)
         self._tab_widget.setTabToolTip(tab_index, str(result.session.source_path))
         self._tabs_by_key[key] = tab
+        self._tab_leases[key] = lease_id
         self._central_stack.setCurrentWidget(self._tab_widget)
         self._tab_widget.setCurrentIndex(tab_index)
         self._update_tab_actions()

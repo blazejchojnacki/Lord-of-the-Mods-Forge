@@ -46,6 +46,7 @@ from .tree_builder import (
     iter_node_files,
     normalize_virtual_path,
 )
+from .write_guard import WritePathGuard, WriteTargetKind
 
 __all__ = [
     "DEFAULT_PREVIEW_MAX_HEX_BYTES",
@@ -70,6 +71,8 @@ __all__ = [
     "SettingsError",
     "SettingsStore",
     "TreeNode",
+    "WritePathGuard",
+    "WriteTargetKind",
     "build_archive_tree",
     "get_app_data_dir",
     "get_logs_dir",

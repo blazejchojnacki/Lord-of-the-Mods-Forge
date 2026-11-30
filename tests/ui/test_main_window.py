@@ -30,6 +30,7 @@ from lotm_forge.core.session import (
 )
 from lotm_forge.core.settings import AppSettings, SettingsStore
 from lotm_forge.core.tree_builder import build_archive_tree
+from lotm_forge.core.write_guard import WritePathGuard
 from lotm_forge.ui.main_window import MainWindow, _extract_big_urls
 from lotm_forge.ui.views.previews import create_default_preview_registry
 from lotm_forge.workers.archive_jobs import OpenArchiveResult
@@ -180,6 +181,7 @@ def test_main_window_defaults_and_layout_persistence(
     assert default_win.welcome_view is not None
     assert default_win.log_dock.windowTitle() == "Output Log"
     assert default_win.status_strip.is_busy is False
+    assert default_win.write_guard is default_win.controller.write_guard
     assert default_win.controller is not None
     assert default_win.file_menu.title() == "&File"
     assert default_win.recent_files_menu.title() == "Open &Recent"
@@ -195,12 +197,15 @@ def test_main_window_defaults_and_layout_persistence(
     assert saved.window_state_b64 != ""
 
     custom_registry = create_default_preview_registry(max_text_bytes=128)
+    custom_guard = WritePathGuard()
     restored_win = MainWindow(
         settings_store=store,
         preview_registry=custom_registry,
+        write_guard=custom_guard,
     )
     qtbot.addWidget(restored_win)
     assert restored_win.preview_registry is custom_registry
+    assert restored_win.write_guard is custom_guard
     restored_win.close()
 
     # Invalid base64 strings producing empty QByteArray are ignored safely.
@@ -213,9 +218,13 @@ def test_main_window_defaults_and_layout_persistence(
 
 
 def test_main_window_open_focus_dedup_and_close_tabs(
+    monkeypatch: pytest.MonkeyPatch,
     qtbot: QtBot,
     tmp_path: Path,
 ) -> None:
+    _StubMessageBox.shown_errors.clear()
+    monkeypatch.setattr(controller_module, "QMessageBox", _StubMessageBox)
+
     store = SettingsStore(tmp_path / "settings.json")
     manager = JobManager(max_threads=2)
     sessions: dict[Path, _FakeWindowSession] = {}
@@ -225,15 +234,26 @@ def test_main_window_open_focus_dedup_and_close_tabs(
         sessions[path] = sess
         return sess
 
+    def fake_pack(
+        _src: str | os.PathLike[str],
+        out: str | os.PathLike[str],
+        *,
+        progress_callback: ProgressCallback | None = None,
+    ) -> Path:
+        return Path(out).resolve()
+
     window = MainWindow(
         settings_store=store,
         job_manager=manager,
         session_factory=make_session,
+        pack_fn=fake_pack,
     )
     qtbot.addWidget(window)
 
     first = tmp_path / "first.big"
     second = tmp_path / "second.big"
+    pack_src = tmp_path / "src"
+    pack_src.mkdir()
 
     try:
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
@@ -244,10 +264,16 @@ def test_main_window_open_focus_dedup_and_close_tabs(
 
         assert window.tab_widget.count() == 1
         assert window.current_tab is not None
+        assert window.write_guard.is_archive_open(first) is True
         assert window.windowTitle() == f"first.big — {APP_NAME}"
         assert str(first) in window.settings.recent_files
         assert window.settings.last_open_dir == str(tmp_path)
         assert "Loaded 'first.big'" in window.log_text
+
+        # Packing over an open archive tab is blocked until the tab closes.
+        assert window.pack_directory(pack_src, first) is None
+        assert _StubMessageBox.shown_errors[-1][0] == "Pack Directory Failed"
+        assert "currently open" in _StubMessageBox.shown_errors[-1][1]
 
         # Forwarded tab status message updates MainWindow status bar.
         window.current_tab.status_message.emit("Copied path: data\\ini\\weapon.ini")
@@ -266,14 +292,19 @@ def test_main_window_open_focus_dedup_and_close_tabs(
         assert window.open_archive(first) is None
         assert window.windowTitle() == f"first.big — {APP_NAME}"
 
-        # Close active tab via slot, verify out-of-range close_tab_at, then close all.
+        # Close active tab via slot, verify guard release, then pack succeeds.
         window._on_close_current_tab()
         assert sessions[first].closed is True
+        assert window.write_guard.is_archive_open(first) is False
         assert window.tab_widget.count() == 1
         assert window.close_tab_at(99) is False
 
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            assert window.pack_directory(pack_src, first) is not None
+
         window.close_all_tabs()
         assert sessions[second].closed is True
+        assert window.write_guard.open_archive_count == 0
         assert window.tab_widget.count() == 0
         assert window.current_tab is None
         assert window.windowTitle() == APP_NAME
@@ -286,9 +317,13 @@ def test_main_window_open_focus_dedup_and_close_tabs(
 
 
 def test_main_window_deferred_close_with_active_job(
+    monkeypatch: pytest.MonkeyPatch,
     qtbot: QtBot,
     tmp_path: Path,
 ) -> None:
+    _StubMessageBox.shown_errors.clear()
+    monkeypatch.setattr(controller_module, "QMessageBox", _StubMessageBox)
+
     store = SettingsStore(tmp_path / "settings.json")
     manager = JobManager(max_threads=2)
     window = MainWindow(
@@ -314,12 +349,30 @@ def test_main_window_deferred_close_with_active_job(
         manager.submit(_BlockingSessionJob(session, started, release))
         assert started.wait(timeout=5.0)
 
-        # Closing tab while worker holds a lease defers session close safely.
-        with qtbot.waitSignal(manager.session_closed, timeout=5_000):
-            assert window.close_tab_at(0) is True
-            assert "after active jobs finish" in window.log_text
+        # Closing tab while worker holds a lease defers session close and retains guard.
+        assert window.close_tab_at(0) is True
+        assert "after active jobs finish" in window.log_text
+        assert window.write_guard.is_archive_open(archive_path) is True
 
-        assert session.closed is True
+        # Pending closing lease remains retained while session is still open.
+        still_open_session = _FakeWindowSession(tmp_path / "still_open.big")
+        extra_lease = window.write_guard.acquire_open_archive(
+            still_open_session.source_path,
+        )
+        window._closing_leases.append((extra_lease, still_open_session))
+        window._release_closed_session_leases()
+        assert window.write_guard.is_archive_open(still_open_session.source_path)
+
+        qtbot.waitUntil(
+            lambda: (
+                session.closed and not window.write_guard.is_archive_open(archive_path)
+            ),
+            timeout=5_000,
+        )
+
+        still_open_session.close()
+        window._release_closed_session_leases()
+        assert window.write_guard.open_archive_count == 0
         window.close()
     finally:
         release.set()
@@ -415,8 +468,21 @@ def test_main_window_errors_about_and_defensive_slots(
         assert len(_StubMessageBox.shown_abouts) == 1
         assert APP_NAME in _StubMessageBox.shown_abouts[0][0]
 
-        # Defensive _on_archive_opened branches: invalid payload, duplicate, closing.
+        # Defensive _on_archive_opened branches: invalid, write-blocked, dup, closing.
         window._on_archive_opened("not-a-result")
+
+        blocked_path = tmp_path / "blocked.big"
+        write_lease = window.write_guard.acquire_write(blocked_path, kind="file")
+        blocked_session = _FakeWindowSession(blocked_path)
+        blocked_result = OpenArchiveResult(
+            session=blocked_session,
+            entries=[],
+            tree_root=build_archive_tree([]),
+        )
+        window._on_archive_opened(blocked_result)
+        assert blocked_session.closed is True
+        assert window.tab_widget.count() == 0
+        window.write_guard.release_write(write_lease)
 
         ok_path = tmp_path / "ok.big"
         ok_session = _FakeWindowSession(ok_path)
@@ -453,6 +519,10 @@ def test_main_window_errors_about_and_defensive_slots(
         window._on_open_path_requested("not-a-path")
         window._on_open_path_requested(tmp_path / "ignored.big")
         window._is_closing = False
+
+        # Missing tab lease on close_tab_at still closes tab cleanly.
+        window._tab_leases.clear()
+        assert window.close_tab_at(0) is True
 
         # Settings save failure logs cleanly as WARNING.
         def fail_save(_settings: AppSettings) -> None:

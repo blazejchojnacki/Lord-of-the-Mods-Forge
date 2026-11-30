@@ -32,6 +32,7 @@ from lotm_forge.core.session import (
 )
 from lotm_forge.core.settings import AppSettings
 from lotm_forge.core.tree_builder import TreeNode, build_archive_tree
+from lotm_forge.core.write_guard import WritePathGuard
 from lotm_forge.ui.controllers import ArchiveController, normalize_path_key
 from lotm_forge.ui.dialogs.pack_dialog import PackRequest
 from lotm_forge.workers.archive_jobs import OpenArchiveResult, PackDirectoryResult
@@ -161,11 +162,13 @@ def test_archive_controller_open_dedup_and_closing_guards(
     try:
         assert controller.is_closing is False
         assert controller.is_opening(archive_path) is False
+        assert controller.write_guard.open_archive_count == 0
 
         handle = controller.open_archive(archive_path)
         assert handle is not None
         assert started.wait(timeout=5.0)
         assert controller.is_opening(archive_path) is True
+        assert controller.write_guard.is_archive_open(archive_path) is True
         # Duplicate open request while loading is suppressed.
         assert controller.open_archive(archive_path) is None
 
@@ -173,6 +176,7 @@ def test_archive_controller_open_dedup_and_closing_guards(
             release.set()
 
         assert controller.is_opening(archive_path) is False
+        assert controller.write_guard.open_archive_count == 0
         assert len(opened) == 1
         assert str(archive_path) in settings.recent_files
         assert settings.last_open_dir == str(tmp_path)
@@ -232,6 +236,7 @@ def test_archive_controller_open_errors_cancellation_and_prompts(
             controller.open_archive(missing_path)
 
         assert settings.recent_files == []
+        assert controller.write_guard.open_archive_count == 0
         assert _StubErrorBox.shown == [
             ("Open Archive Failed", "Not found: missing.big", "ENOENT"),
         ]
@@ -327,6 +332,7 @@ def test_archive_controller_extract_and_pack_workflows(
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
             assert controller.extract_node(session, file_node) is not None
         assert session.extract_entry_calls == [("data\\ini\\weapon.ini", out_file)]
+        assert controller.write_guard.has_active_writes() is False
 
         monkeypatch.setattr(
             controller_module.QFileDialog,
@@ -336,16 +342,19 @@ def test_archive_controller_extract_and_pack_workflows(
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
             assert controller.extract_node(session, dir_node) is not None
         assert session.extract_calls[-1] == (out_dir, "data\\*")
+        assert controller.write_guard.has_active_writes() is False
 
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
             assert controller.prompt_and_extract_all(session) is not None
         assert session.extract_calls[-1] == (out_dir, "")
+        assert controller.write_guard.has_active_writes() is False
 
         # Extraction worker failure & closed-session submission failure.
         session.extract_error = ArchiveIOError("Disk full", "ENOSPC")
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
             controller.extract_all(session, out_dir)
         assert _StubErrorBox.shown[-1] == ("Extraction Failed", "Disk full", "ENOSPC")
+        assert controller.write_guard.has_active_writes() is False
 
         controller._on_extract_succeeded("id", "ignored")
         controller._on_extract_failed("id", "plain extract err")
@@ -354,6 +363,7 @@ def test_archive_controller_extract_and_pack_workflows(
         session.close()
         assert controller.extract_all(session, out_dir) is None
         assert controller.extract_entry(session, entry.name, out_file) is None
+        assert controller.write_guard.has_active_writes() is False
 
         # Pack dialog rejected vs accepted.
         src_dir = tmp_path / "src"
@@ -384,6 +394,7 @@ def test_archive_controller_extract_and_pack_workflows(
             assert controller.prompt_and_pack_directory() is not None
         assert pack_calls == [(src_dir, packed_big)]
         assert open_requests == [packed_big.resolve()]
+        assert controller.write_guard.has_active_writes() is False
 
         # Pack worker failure + defensive direct slot paths.
         pack_error = ArchiveValidationError("Duplicate path", "a vs A")
@@ -394,6 +405,7 @@ def test_archive_controller_extract_and_pack_workflows(
             "Duplicate path",
             "a vs A",
         )
+        assert controller.write_guard.has_active_writes() is False
 
         controller._on_pack_succeeded("id", "ignored")
         controller._on_pack_failed("id", "plain pack err")
@@ -404,4 +416,96 @@ def test_archive_controller_extract_and_pack_workflows(
         controller._on_pack_succeeded("cid", PackDirectoryResult(src_dir, packed_big))
         assert len(open_requests) == 1
     finally:
+        manager.shutdown()
+
+
+def test_archive_controller_write_guards_and_submit_rollback(
+    monkeypatch: pytest.MonkeyPatch,
+    qtbot: QtBot,
+    tmp_path: Path,
+) -> None:
+    _StubErrorBox.shown.clear()
+    monkeypatch.setattr(controller_module, "QMessageBox", _StubErrorBox)
+
+    guard = WritePathGuard()
+    settings = AppSettings()
+    manager = JobManager(max_threads=2)
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_pack(
+        src: str | os.PathLike[str],
+        out: str | os.PathLike[str],
+        *,
+        progress_callback: ProgressCallback | None = None,
+    ) -> Path:
+        started.set()
+        release.wait(timeout=5.0)
+        return Path(out).resolve()
+
+    controller = ArchiveController(
+        manager,
+        settings,
+        write_guard=guard,
+        session_factory=_FakeControllerSession,
+        pack_fn=slow_pack,
+    )
+    session = _FakeControllerSession(tmp_path / "open.big")
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    target_big = tmp_path / "target.big"
+    extract_dir = tmp_path / "extract_here"
+    extract_file = extract_dir / "weapon.ini"
+
+    try:
+        # Active pack blocks overlapping pack, overlapping extract, and open_archive.
+        pack_handle = controller.pack_directory(src_dir, target_big)
+        assert pack_handle is not None
+        assert started.wait(timeout=5.0)
+
+        assert controller.pack_directory(src_dir, target_big) is None
+        assert _StubErrorBox.shown[-1][0] == "Pack Directory Failed"
+        assert "already writing" in _StubErrorBox.shown[-1][1]
+
+        assert controller.open_archive(target_big) is None
+        assert _StubErrorBox.shown[-1][0] == "Open Archive Failed"
+        assert "writing to it" in _StubErrorBox.shown[-1][1]
+
+        assert controller.extract_entry(session, "w.ini", target_big) is None
+        assert _StubErrorBox.shown[-1][0] == "Extraction Failed"
+
+        assert controller.extract_all(session, tmp_path) is None
+        assert _StubErrorBox.shown[-1][0] == "Extraction Failed"
+
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            release.set()
+        assert guard.has_active_writes() is False
+
+        # Open archive lease blocks packing and single-entry extraction over it.
+        open_lease = guard.acquire_open_archive(target_big)
+        assert controller.pack_directory(src_dir, target_big) is None
+        assert "currently open" in _StubErrorBox.shown[-1][1]
+        assert controller.extract_entry(session, "w.ini", target_big) is None
+        assert "currently open" in _StubErrorBox.shown[-1][1]
+        guard.release_open_archive(open_lease)
+
+        # Overlapping directory write blocks extract_all and contained extract_entry.
+        dir_lease = guard.acquire_write(extract_dir, kind="directory")
+        assert controller.extract_all(session, extract_dir / "sub") is None
+        assert controller.extract_entry(session, "w.ini", extract_file) is None
+        guard.release_write(dir_lease)
+
+        # JobManager.submit failure rolls back open and pack leases cleanly.
+        def fail_submit(_job: object) -> object:
+            raise ArchiveIOError("Pool unavailable")
+
+        monkeypatch.setattr(manager, "submit", fail_submit)
+        assert controller.open_archive(target_big) is None
+        assert controller.is_opening(target_big) is False
+        assert guard.open_archive_count == 0
+
+        assert controller.pack_directory(src_dir, target_big) is None
+        assert guard.active_write_count == 0
+    finally:
+        release.set()
         manager.shutdown()

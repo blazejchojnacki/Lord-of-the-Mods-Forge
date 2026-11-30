@@ -69,7 +69,7 @@ lotm-forge = "lotm_forge.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-lotm_forge = ["ui/resources/themes/*.qss"]
+lotm_forge = ["ui/resources/themes/*.qss", "ui/resources/icons/*.ico"]
 
 [tool.ruff]
 target-version = "py312"

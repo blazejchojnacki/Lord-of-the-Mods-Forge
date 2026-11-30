@@ -31,6 +31,9 @@ type CompilerChoice = Literal["msvc", "auto", "mingw64"]
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ENTRY_POINT = Path(__file__).resolve().parent / "entry_point.py"
 DEFAULT_OUTPUT_DIR = REPO_ROOT / "dist" / "nuitka"
+DEFAULT_ICON_PATH = (
+    REPO_ROOT / "src" / "lotm_forge" / "ui" / "resources" / "icons" / "icon.ico"
+)
 DEFAULT_COMPANY_NAME = "Błażej Chojnacki"
 DEFAULT_FILE_DESCRIPTION = (
     "Desktop modding workbench for EA Battle for Middle-earth BIG4 archives"
@@ -128,6 +131,27 @@ def parse_numeric_version(version: str) -> str:
     return ".".join(parts)
 
 
+def resolve_icon_path(explicit_icon: Path | None) -> Path | None:
+    """
+    Resolve the Windows executable icon path from CLI input or bundled default.
+
+    Parameters
+    ----------
+    explicit_icon : pathlib.Path | None
+        Explicit ``--icon`` path passed on the CLI, if any.
+
+    Returns
+    -------
+    pathlib.Path | None
+        Resolved icon path, or ``None`` if no explicit or bundled icon exists.
+    """
+    if explicit_icon is not None:
+        return explicit_icon.resolve()
+    if DEFAULT_ICON_PATH.is_file():
+        return DEFAULT_ICON_PATH
+    return None
+
+
 def verify_environment(config: BuildConfig) -> list[str]:
     """
     Validate required packages and input files before launching Nuitka.
@@ -186,6 +210,7 @@ def build_nuitka_command(config: BuildConfig) -> list[str]:
         "--include-package=lotm",
         "--include-package=lotm_forge",
         "--include-package-data=lotm_forge.ui.resources.themes:*.qss",
+        "--include-package-data=lotm_forge.ui.resources.icons:*.ico",
         "--assume-yes-for-downloads",
         f"--output-dir={config.output_dir}",
         f"--output-filename={config.output_filename}",
@@ -382,7 +407,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         mode=args.mode,
         console_mode=args.console_mode,
         compiler=args.compiler,
-        icon_path=args.icon.resolve() if args.icon is not None else None,
+        icon_path=resolve_icon_path(args.icon),
         jobs=args.jobs,
         clean=args.clean,
         remove_build=args.remove_build,

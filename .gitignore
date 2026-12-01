@@ -29,7 +29,7 @@ dist/
 .idea/
 .vs/
 .vscode/
-.code-workspace
+Lord-of-the-Mods-Forge.code-workspace
 
 # Windows metadata and local logs
 Thumbs.db

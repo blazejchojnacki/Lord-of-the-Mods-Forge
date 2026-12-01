@@ -12,7 +12,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "lotm-forge"
 version = "0.1.0"
-description = "Desktop modding workbench for Battle for Middle-Earth powered by Lord of the Mods (lotm)."
+description = "Desktop modding workbench for Battle for Middle-earth powered by Lord of the Mods (lotm)."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "GPL-3.0-or-later"
@@ -30,7 +30,7 @@ keywords = [
 ]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
-    "Environment :: X11 Applications :: Qt",
+    "Environment :: Win32 (MS Windows)",
     "Intended Audience :: Developers",
     "Intended Audience :: End Users/Desktop",
     "Operating System :: Microsoft :: Windows",

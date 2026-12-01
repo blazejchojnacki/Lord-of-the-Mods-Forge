@@ -26,7 +26,7 @@ from lotm_forge.core.session import (
 )
 from lotm_forge.core.tree_builder import TreeNode, build_archive_tree
 
-from .job_manager import DEFAULT_PROGRESS_INTERVAL_SEC, BaseJob
+from .job_manager import DEFAULT_PROGRESS_INTERVAL_SEC, BaseJob, JobCategory
 
 
 class ExtractableArchiveSession(ArchiveSessionProtocol, Protocol):
@@ -237,7 +237,11 @@ class ReadPreviewJob(BaseJob):
         self._archive_session = session
         self._entry_name = entry_name
         self._max_bytes = max_bytes
-        super().__init__(f"preview '{entry_name}'", session=session)
+        super().__init__(
+            f"preview '{entry_name}'",
+            session=session,
+            category=JobCategory.BACKGROUND,
+        )
 
     @property
     def entry_name(self) -> str:

@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 
+from .paths import normalize_virtual_path
 from .session import ArchiveEntryInfo
 
 
@@ -76,32 +77,6 @@ class TreeNode:
         if self.is_dir:
             return f"{self.virtual_path}\\*"
         return self.virtual_path
-
-
-def normalize_virtual_path(raw_path: str) -> tuple[str, ...]:
-    """
-    Split an archive virtual path into non-empty path segments.
-
-    Normalizes forward slashes to EA BIG4 backslashes and drops empty segments
-    from leading, trailing, or repeated separators.
-
-    Parameters
-    ----------
-    raw_path : str
-        Virtual entry path from an archive index.
-
-    Returns
-    -------
-    tuple[str, ...]
-        Ordered non-empty path segments.
-
-    Examples
-    --------
-    >>> normalize_virtual_path("data/ini\\\\weapon.ini")
-    ('data', 'ini', 'weapon.ini')
-    """
-    normalized = raw_path.replace("/", "\\")
-    return tuple(segment for segment in normalized.split("\\") if segment)
 
 
 def _finalize_tree(node: TreeNode) -> tuple[int, int]:

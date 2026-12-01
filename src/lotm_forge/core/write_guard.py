@@ -1,6 +1,6 @@
 """
 @file src/lotm_forge/core/write_guard.py
-@brief Thread-safe coordinator preventing overlapping writes and open-archive overwrites
+@brief Thread-safe guard preventing overlapping writes and open-archive overwrites.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods Forge (lotm-forge) project.
@@ -17,33 +17,9 @@ from pathlib import Path
 from typing import Literal
 
 from .errors import ArchiveIOError
+from .paths import is_same_or_nested_path, normalized_path_parts, resolve_path
 
 type WriteTargetKind = Literal["file", "directory"]
-
-
-def _resolve_path(path: str | os.PathLike[str]) -> Path:
-    """Resolve `path` or raise `ArchiveIOError` if OS resolution fails."""
-    raw = Path(path)
-    try:
-        return raw.resolve()
-    except OSError as exc:
-        raise ArchiveIOError(
-            f"Unable to resolve path '{raw}'.",
-            str(exc),
-        ) from exc
-
-
-def _normalized_parts(resolved: Path) -> tuple[str, ...]:
-    """Return platform-normalized path components for safe prefix comparisons."""
-    return Path(os.path.normcase(str(resolved))).parts
-
-
-def _is_same_or_nested(
-    candidate: tuple[str, ...],
-    ancestor: tuple[str, ...],
-) -> bool:
-    """Return whether `candidate` equals `ancestor` or lies strictly inside it."""
-    return len(candidate) >= len(ancestor) and candidate[: len(ancestor)] == ancestor
 
 
 def _writes_conflict(
@@ -56,13 +32,13 @@ def _writes_conflict(
     if kind_a == "file" and kind_b == "file":
         return parts_a == parts_b
     if kind_a == "directory" and kind_b == "directory":
-        return _is_same_or_nested(parts_a, parts_b) or _is_same_or_nested(
+        return is_same_or_nested_path(parts_a, parts_b) or is_same_or_nested_path(
             parts_b,
             parts_a,
         )
     if kind_a == "file":
-        return _is_same_or_nested(parts_a, parts_b)
-    return _is_same_or_nested(parts_b, parts_a)
+        return is_same_or_nested_path(parts_a, parts_b)
+    return is_same_or_nested_path(parts_b, parts_a)
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,7 +130,7 @@ class WritePathGuard:
         bool
             ``True`` if at least one open-archive lease matches `archive_path`.
         """
-        parts = _normalized_parts(_resolve_path(archive_path))
+        parts = normalized_path_parts(resolve_path(archive_path))
         with self._lock:
             return any(lease.parts == parts for lease in self._open_archives.values())
 
@@ -179,7 +155,7 @@ class WritePathGuard:
         bool
             ``True`` if an active write overlaps `target_path`.
         """
-        parts = _normalized_parts(_resolve_path(target_path))
+        parts = normalized_path_parts(resolve_path(target_path))
         with self._lock:
             return any(
                 _writes_conflict(parts, kind, lease.parts, lease.kind)
@@ -208,8 +184,8 @@ class WritePathGuard:
         ArchiveIOError
             If an active file write is currently targeting `archive_path`.
         """
-        resolved = _resolve_path(archive_path)
-        parts = _normalized_parts(resolved)
+        resolved = resolve_path(archive_path)
+        parts = normalized_path_parts(resolved)
         with self._lock:
             for active in self._write_leases.values():
                 if active.kind == "file" and active.parts == parts:
@@ -273,8 +249,8 @@ class WritePathGuard:
         ArchiveIOError
             If `target_path` is an open archive or overlaps an active write job.
         """
-        resolved = _resolve_path(target_path)
-        parts = _normalized_parts(resolved)
+        resolved = resolve_path(target_path)
+        parts = normalized_path_parts(resolved)
         with self._lock:
             if kind == "file":
                 for open_lease in self._open_archives.values():

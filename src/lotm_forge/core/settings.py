@@ -23,8 +23,12 @@ from .errors import SettingsError
 logger = logging.getLogger("lotm_forge.core.settings")
 
 MAX_RECENT_FILES = 10
+MIN_PREVIEW_MAX_TEXT_BYTES = 4_096  # 4 KiB
 DEFAULT_PREVIEW_MAX_TEXT_BYTES = 1_048_576  # 1 MiB
+MAX_PREVIEW_MAX_TEXT_BYTES = 33_554_432  # 32 MiB
+MIN_PREVIEW_MAX_HEX_BYTES = 256  # 256 B
 DEFAULT_PREVIEW_MAX_HEX_BYTES = 4_096  # 4 KiB
+MAX_PREVIEW_MAX_HEX_BYTES = 1_048_576  # 1 MiB
 _VALID_THEMES = frozenset({"dark", "light"})
 
 
@@ -94,6 +98,8 @@ class AppSettings:
         Maximum byte slice loaded into memory for text previews.
     preview_max_hex_bytes : int
         Maximum byte slice loaded into memory for binary hex previews.
+    confirm_exit_with_active_jobs : bool
+        Prompt for confirmation before exiting while user operations are running.
     """
 
     recent_files: list[str] = field(default_factory=list)
@@ -106,6 +112,7 @@ class AppSettings:
     window_state_b64: str = ""
     preview_max_text_bytes: int = DEFAULT_PREVIEW_MAX_TEXT_BYTES
     preview_max_hex_bytes: int = DEFAULT_PREVIEW_MAX_HEX_BYTES
+    confirm_exit_with_active_jobs: bool = True
 
     def add_recent_file(self, file_path: str | os.PathLike[str]) -> None:
         """
@@ -143,11 +150,24 @@ def _coerce_str(payload: dict[str, object], key: str, default: str) -> str:
     return value if isinstance(value, str) else default
 
 
-def _coerce_positive_int(payload: dict[str, object], key: str, default: int) -> int:
-    """Return a strictly positive integer field from JSON or fall back to default."""
+def _coerce_bool(payload: dict[str, object], key: str, default: bool) -> bool:
+    """Return a boolean field from a decoded JSON object or fall back to default."""
+    value = payload.get(key)
+    return value if isinstance(value, bool) else default
+
+
+def _coerce_bounded_positive_int(
+    payload: dict[str, object],
+    key: str,
+    default: int,
+    *,
+    min_value: int,
+    max_value: int,
+) -> int:
+    """Return a positive integer clamped to [min_value, max_value] or default."""
     value = payload.get(key)
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-        return value
+        return max(min_value, min(max_value, value))
     return default
 
 
@@ -238,15 +258,24 @@ class SettingsStore:
             theme=theme,
             window_geometry_b64=_coerce_str(payload, "window_geometry_b64", ""),
             window_state_b64=_coerce_str(payload, "window_state_b64", ""),
-            preview_max_text_bytes=_coerce_positive_int(
+            preview_max_text_bytes=_coerce_bounded_positive_int(
                 payload,
                 "preview_max_text_bytes",
                 DEFAULT_PREVIEW_MAX_TEXT_BYTES,
+                min_value=MIN_PREVIEW_MAX_TEXT_BYTES,
+                max_value=MAX_PREVIEW_MAX_TEXT_BYTES,
             ),
-            preview_max_hex_bytes=_coerce_positive_int(
+            preview_max_hex_bytes=_coerce_bounded_positive_int(
                 payload,
                 "preview_max_hex_bytes",
                 DEFAULT_PREVIEW_MAX_HEX_BYTES,
+                min_value=MIN_PREVIEW_MAX_HEX_BYTES,
+                max_value=MAX_PREVIEW_MAX_HEX_BYTES,
+            ),
+            confirm_exit_with_active_jobs=_coerce_bool(
+                payload,
+                "confirm_exit_with_active_jobs",
+                True,
             ),
         )
 
@@ -299,7 +328,11 @@ class SettingsStore:
 __all__ = [
     "DEFAULT_PREVIEW_MAX_HEX_BYTES",
     "DEFAULT_PREVIEW_MAX_TEXT_BYTES",
+    "MAX_PREVIEW_MAX_HEX_BYTES",
+    "MAX_PREVIEW_MAX_TEXT_BYTES",
     "MAX_RECENT_FILES",
+    "MIN_PREVIEW_MAX_HEX_BYTES",
+    "MIN_PREVIEW_MAX_TEXT_BYTES",
     "AppSettings",
     "SettingsStore",
     "get_app_data_dir",

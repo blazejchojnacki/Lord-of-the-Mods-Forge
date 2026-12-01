@@ -206,6 +206,12 @@ def create_application(argv: Sequence[str] | None = None) -> QApplication:
     return app
 
 
+def _open_initial_archives(window: MainWindow, archives: Sequence[Path]) -> None:
+    """Open each startup archive path passed on the command line."""
+    for path in archives:
+        window.open_archive(path)
+
+
 def run_app(
     initial_archives: Sequence[Path] = (),
     *,
@@ -244,12 +250,13 @@ def run_app(
     if archives_to_open:
         QTimer.singleShot(
             0,
-            lambda: [window.open_archive(path) for path in archives_to_open],
+            lambda: _open_initial_archives(window, archives_to_open),
         )
 
     try:
         return app.exec()
     finally:
+        app.processEvents()
         window.deleteLater()
         QCoreApplication.sendPostedEvents(None, int(QEvent.Type.DeferredDelete))
         app.processEvents()

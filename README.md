@@ -1,6 +1,6 @@
 # Lord of the Mods Forge (`lotm-forge`)
 
-[![CI](https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/actions/workflows/ci.yml/badge.svg)]([https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/actions/workflows/ci.yml](https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/actions/workflows/ci.yml))
+[![CI](https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/actions/workflows/ci.yml/badge.svg)][https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/actions/workflows/ci.yml](https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg?logo=python&logoColor=white)](https://www.python.org/)
 [![UI](https://img.shields.io/badge/UI-PySide6_Qt_6-41CD52.svg?logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Platform](https://img.shields.io/badge/Platform-Windows_x64-0078D6.svg?logo=windows&logoColor=white)](https://www.microsoft.com/windows/)
@@ -142,7 +142,7 @@ python packaging/build_nuitka.py --clean --zip
 
 ## Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) for the release history.
+See [CHANGELOG.md](docs/CHANGELOG.md) for the release history.
 
 ## License
 

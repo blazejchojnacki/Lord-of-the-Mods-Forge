@@ -1,6 +1,6 @@
 # Lord of the Mods Forge (`lotm-forge`)
 
-[![CI](https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/actions/workflows/ci.yml/badge.svg)][https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/actions/workflows/ci.yml](https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/actions/workflows/ci.yml)
+[![CI](https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/actions/workflows/ci.yml/badge.svg)](https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB.svg?logo=python&logoColor=white)](https://www.python.org/)
 [![UI](https://img.shields.io/badge/UI-PySide6_Qt_6-41CD52.svg?logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Platform](https://img.shields.io/badge/Platform-Windows_x64-0078D6.svg?logo=windows&logoColor=white)](https://www.microsoft.com/windows/)
@@ -15,34 +15,39 @@ Desktop modding workbench for EA *The Battle for Middle-earth* games, built with
 ### v0.1.0 Scope (BIG Archive Workbench)
 
 - **Archive Explorer:** Open and browse EA BIG4 (`.big`) archives in multi-tab workspaces through a sorted virtual directory tree with aggregated folder sizes, drag-and-drop support, Recent Files history, and live recursive substring/glob search.
-- **Zero-Disk Preview:** Inspect text (`.ini`, `.inc`, `.str`, `.wnd`, etc.) and binary assets directly from archive streams with configurable memory caps and an extension-based preview registry.
-- **Safe Extraction:** Extract single files, virtual subdirectories, or entire archives on background worker threads with throttled progress reporting, cooperative cancellation, and `lotm` security guards (Zip-Slip, ADS, symlink, and Zip-Bomb protection).
-- **Directory Packing:** Pack mod workspaces into SAGE-compliant `.big` archives with inline path validation, deterministic ASCII index ordering, and automatic post-pack opening.
+- **Zero-Disk Preview:** Inspect text (`.ini`, `.inc`, `.str`, `.wnd`, etc.) and binary assets directly from archive streams with configurable, memory-bounded preview caps and an extension-based preview registry.
+- **Safe Extraction:** Extract single files, virtual subdirectories, or entire archives on background worker threads with throttled progress reporting, cooperative cancellation, overlapping write protection (`WritePathGuard`), and `lotm` security guards (Zip-Slip, ADS, symlink, and Zip-Bomb protection). Single-entry extraction commits atomically; full and folder extractions stop cooperatively between chunks and may leave partially extracted files on disk until `lotm` adds transactional `safe_mode` rollback.
+- **Directory Packing:** Pack mod workspaces into SAGE-compliant `.big` archives with inline path validation, existing-archive overwrite confirmation, open-archive overwrite protection, deterministic ASCII index ordering, and automatic post-pack opening.
+- **Background Tasks & Preferences:** Monitor concurrent user operations from the compact status strip or the expandable **Background Tasks** dock (`View -> Background Tasks`) with per-job progress bars and cancellation, and configure live dark/light theming, preview memory caps, and active-job exit confirmation via **Edit -> Preferences...** (`Ctrl+,`).
 
 ### Planned Modular Extensions
 
-- **Overlay & Load-Order Inspector:** Resolve effective virtual file trees across stacked `.big` archives via `lotm.big.BigOverlay`.
-- **Archive Diff & Delta Patching:** Compare archives visually and export standalone patch `.big` files via `lotm.big.BigDiff`.
-- **INI / STR AST Workbench:** Pluggable semantic inspection, formatting, and mutation backed by `lotm.ini`.
-- **Asset Viewers:** Extension-registered previews for `.dds`, `.map`, and `.w3d` assets.
+See [ROADMAP.md](docs/ROADMAP.md) for the full versioned specification:
+
+- **v0.2.0 — Multi-Archive Workflows:** Load-order `BigOverlay` workspaces and visual `BigDiff` delta patch generation.
+- **v0.3.0 — Structured INI / INC / STR Workbench:** Selectable, collapsible, schema-validated draggable AST block editing, formatting, Undo/Redo/Revert, and zero-copy archive patching via `lotm.ini` and `lotm.pipeline`.
+- **v0.4.0 — Workspace Intelligence & Diagnostics:** Cross-file `#include`/`#define` exploration, construct and `.str` reference tracing, and SAGE diagnostics via `lotm.workspace`.
+- **v0.5.0 — SAGE Lua Workbench:** Standalone `.lua` and embedded `BeginScript ... EndScript` validation and formatting via upcoming `lotm.lua`.
+- **v0.6.0+ — Binary Asset Viewers:** Extension-registered previews for `.dds`/`.tga`, `.map`, and `.w3d` assets.
 
 ## Architecture
 
 The application is structured into three decoupled layers:
 
-- `src/lotm_forge/core/`: Pure-Python domain layer (zero Qt imports) wrapping `lotm.big`, virtual tree construction, typed error translation, and atomic `%APPDATA%\lotm-forge` JSON settings.
-- `src/lotm_forge/workers/`: Qt concurrency boundary (`QThreadPool`) managing lock-free `lotm` archive session leases, deferred safe closing, cooperative cancellation, and throttled progress signals.
-- `src/lotm_forge/ui/`: Modular Qt Widgets shell separated into `models/` (virtualized tree and recursive filter/sort proxy), `views/` (archive tabs and pluggable preview registry), `dialogs/`, `widgets/` (dockable output log, status progress strip, welcome screen), and `controllers/` (workflow orchestration).
+- `src/lotm_forge/core/`: Pure-Python domain layer (zero Qt imports) wrapping `lotm.big`, unified OS/virtual path helpers (`paths.py`), virtual tree construction, concurrent write-conflict protection (`WritePathGuard`), typed error translation, and bounded atomic `%APPDATA%\lotm-forge` JSON settings.
+- `src/lotm_forge/workers/`: Qt concurrency boundary (`QThreadPool`) managing lock-free `lotm` archive session leases, deferred safe closing, `JobCategory` (`USER` vs. `BACKGROUND`) routing, cooperative cancellation, and throttled progress signals.
+- `src/lotm_forge/ui/`: Modular Qt Widgets shell separated into `models/` (virtualized tree and recursive filter/sort proxy), `views/` (archive tabs and pluggable preview registry), `dialogs/` (`PackDirectoryDialog`, `PreferencesDialog`), `widgets/` (`OutputLogDock`, `TasksDock`, `JobStatusStrip`, `WelcomeView`), and `controllers/` (`ArchiveController`).
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 | :--- | :--- |
 | `Ctrl+O` | Open `.big` archive(s) |
+| `Ctrl+,` | Open Preferences dialog |
 | `Ctrl+E` | Extract selected file or virtual folder |
 | `Ctrl+Shift+E` | Extract entire active archive |
 | `Ctrl+P` | Pack directory into `.big` archive |
-| `Ctrl+W` | Close active archive tab |
+| `Ctrl+W` / `Ctrl+F4` | Close active archive tab |
 | `Ctrl+Q` | Exit application |
 
 ## Requirements
@@ -140,9 +145,10 @@ Build a clean standalone Windows distribution and portable `.zip` archive under 
 python packaging/build_nuitka.py --clean --zip
 ```
 
-## Changelog
+## Documentation & Changelog
 
-See [CHANGELOG.md](docs/CHANGELOG.md) for the release history.
+- [Roadmap](docs/ROADMAP.md) — planned v0.2.0+ feature tracks and architectural boundaries.
+- [Changelog](docs/CHANGELOG.md) — release history.
 
 ## License
 

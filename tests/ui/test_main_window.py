@@ -410,8 +410,9 @@ def test_main_window_close_confirmation_with_active_jobs(
         assert window.close() is False
         assert window._is_closing is False
         assert len(_StubMessageBox.shown_questions) == 1
-        assert "1 background operation is still running." in (
-            _StubMessageBox.shown_questions[0][1]
+        assert (
+            "1 background operation is still running."
+            in (_StubMessageBox.shown_questions[0][1])
         )
 
         # 2 active USER jobs -> plural prompt; confirming closes the window.
@@ -421,8 +422,9 @@ def test_main_window_close_confirmation_with_active_jobs(
 
         assert window.close() is True
         assert window._is_closing is True
-        assert "2 background operations are still running." in (
-            _StubMessageBox.shown_questions[1][1]
+        assert (
+            "2 background operations are still running."
+            in (_StubMessageBox.shown_questions[1][1])
         )
 
         release_1.set()

@@ -9,6 +9,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from PySide6.QtCore import QObject, Qt, Signal, Slot
 from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox, QWidget
 
 from lotm_forge.core.errors import ArchiveNotFoundError, ForgeError
+from lotm_forge.core.paths import normalize_path_key
 from lotm_forge.core.settings import AppSettings
 from lotm_forge.core.tree_builder import TreeNode
 from lotm_forge.core.write_guard import WritePathGuard
@@ -35,23 +37,6 @@ from lotm_forge.workers.archive_jobs import (
     SessionFactory,
 )
 from lotm_forge.workers.job_manager import JobHandle, JobManager
-
-
-def normalize_path_key(path: Path) -> str:
-    """
-    Return a case-normalized resolved key for deduplicating archive paths.
-
-    Parameters
-    ----------
-    path : pathlib.Path
-        Filesystem path to normalize.
-
-    Returns
-    -------
-    str
-        Platform-normalized absolute path string.
-    """
-    return os.path.normcase(str(path.resolve()))
 
 
 class ArchiveController(QObject):
@@ -118,6 +103,7 @@ class ArchiveController(QObject):
         self._pack_fn = pack_fn
 
         self._open_jobs: dict[str, Path] = {}
+        self._open_keys: dict[str, str] = {}
         self._open_leases: dict[str, str] = {}
         self._opening_keys: set[str] = set()
         self._extract_jobs: dict[str, str] = {}
@@ -153,7 +139,11 @@ class ArchiveController(QObject):
         bool
             ``True`` if an open job is already running for this resolved path.
         """
-        return normalize_path_key(Path(file_path)) in self._opening_keys
+        try:
+            key = normalize_path_key(file_path)
+        except ForgeError:
+            return False
+        return key in self._opening_keys
 
     def open_archive(self, file_path: str | os.PathLike[str]) -> JobHandle | None:
         """
@@ -170,11 +160,10 @@ class ArchiveController(QObject):
             Submitted job handle, or ``None`` if already loading or blocked.
         """
         path = Path(file_path)
-        key = normalize_path_key(path)
-        if key in self._opening_keys:
-            return None
-
         try:
+            key = normalize_path_key(path)
+            if key in self._opening_keys:
+                return None
             open_lease_id = self._write_guard.acquire_open_archive(path)
         except ForgeError as exc:
             self.log_message.emit(str(exc), "ERROR")
@@ -190,12 +179,14 @@ class ArchiveController(QObject):
         job.signals.finished.connect(self._on_open_finished, queued)
 
         self._open_jobs[job.job_id] = path
+        self._open_keys[job.job_id] = key
         self._open_leases[job.job_id] = open_lease_id
         self._opening_keys.add(key)
         try:
             handle = self._job_manager.submit(job)
         except ForgeError as exc:
             self._open_jobs.pop(job.job_id, None)
+            self._open_keys.pop(job.job_id, None)
             self._open_leases.pop(job.job_id, None)
             self._opening_keys.discard(key)
             self._write_guard.release_open_archive(open_lease_id)
@@ -593,8 +584,12 @@ class ArchiveController(QObject):
     def _on_open_finished(self, job_id: str) -> None:
         """Clean up open-job tracking entries and opening path lease."""
         path = self._open_jobs.pop(job_id, None)
-        if path is not None:
-            self._opening_keys.discard(normalize_path_key(path))
+        key = self._open_keys.pop(job_id, None)
+        if key is not None:
+            self._opening_keys.discard(key)
+        elif path is not None:
+            with contextlib.suppress(ForgeError):
+                self._opening_keys.discard(normalize_path_key(path))
         lease_id = self._open_leases.pop(job_id, None)
         if lease_id is not None:
             self._write_guard.release_open_archive(lease_id)

@@ -11,11 +11,13 @@ from __future__ import annotations
 
 from .job_status_strip import JobStatusStrip
 from .output_log_dock import DEFAULT_MAX_LOG_LINES, OutputLogDock
+from .tasks_dock import TasksDock
 from .welcome_view import WelcomeView
 
 __all__ = [
     "DEFAULT_MAX_LOG_LINES",
     "JobStatusStrip",
     "OutputLogDock",
+    "TasksDock",
     "WelcomeView",
 ]

@@ -22,10 +22,14 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
+
+from lotm_forge.core.errors import ArchiveIOError
+from lotm_forge.core.paths import is_path_inside
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,12 +93,11 @@ def validate_pack_paths(source_text: str, output_text: str) -> str | None:
         return "Destination parent directory does not exist."
 
     try:
-        resolved_src = src_path.resolve()
-        resolved_out = out_path.resolve()
-    except OSError:
+        inside_source = is_path_inside(out_path, src_path)
+    except ArchiveIOError:
         return "Unable to resolve source or destination path."
 
-    if resolved_out.is_relative_to(resolved_src):
+    if inside_source:
         return "Destination archive cannot be placed inside the source directory."
 
     return None
@@ -186,9 +189,30 @@ class PackDirectoryDialog(QDialog):
         )
 
     def accept(self) -> None:
-        """Accept the dialog only when current inputs satisfy validation."""
-        if self._update_validation():
-            super().accept()
+        """Accept the dialog when inputs are valid and any overwrite is confirmed."""
+        if not self._update_validation():
+            return
+        request = self.pack_request()
+        if (
+            request is not None
+            and request.output_file.exists()
+            and not self._confirm_overwrite(request.output_file)
+        ):
+            return
+        super().accept()
+
+    def _confirm_overwrite(self, output_file: Path) -> bool:
+        """Prompt the user to confirm overwriting an existing `.big` file."""
+        choice = QMessageBox.question(
+            self,
+            "Overwrite Existing Archive",
+            f"The file '{output_file.name}' already exists.\n\n"
+            f"Destination: {output_file}\n\n"
+            "Do you want to overwrite it?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return choice == QMessageBox.StandardButton.Yes
 
     def _build_ui(
         self,
@@ -266,11 +290,9 @@ class PackDirectoryDialog(QDialog):
             candidate_dir = Path(self._initial_output_dir)
             if candidate_dir.is_dir():
                 try:
-                    if not candidate_dir.resolve().is_relative_to(
-                        source_dir.resolve(),
-                    ):
+                    if not is_path_inside(candidate_dir, source_dir):
                         return candidate_dir / filename
-                except OSError:
+                except ArchiveIOError:
                     pass
         return source_dir.parent / filename
 
@@ -330,6 +352,7 @@ class PackDirectoryDialog(QDialog):
             "Save EA BIG4 Archive As",
             start_path,
             "BIG Archives (*.big);;All Files (*.*)",
+            options=QFileDialog.Option.DontConfirmOverwrite,
         )
         if selected:
             self._output_edit.setText(selected)

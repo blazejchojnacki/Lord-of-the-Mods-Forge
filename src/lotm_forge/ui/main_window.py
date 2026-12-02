@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QMimeData, Qt, Slot
@@ -23,6 +25,8 @@ from PySide6.QtGui import (
     QKeySequence,
 )
 from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -35,6 +39,7 @@ from PySide6.QtWidgets import (
 from lotm_forge import APP_NAME, __version__
 from lotm_forge.core import LOTM_VERSION
 from lotm_forge.core.errors import ForgeError, SettingsError
+from lotm_forge.core.paths import normalize_path_key
 from lotm_forge.core.settings import AppSettings, SettingsStore
 from lotm_forge.core.tree_builder import TreeNode
 from lotm_forge.core.write_guard import WritePathGuard
@@ -44,14 +49,16 @@ from lotm_forge.workers.archive_jobs import (
     PackCallable,
     SessionFactory,
 )
-from lotm_forge.workers.job_manager import JobHandle, JobManager
+from lotm_forge.workers.job_manager import JobCategory, JobHandle, JobManager
 
-from .controllers.archive_controller import ArchiveController, normalize_path_key
+from .controllers.archive_controller import ArchiveController
+from .dialogs.preferences_dialog import PreferencesDialog, PreferencesResult
 from .views.archive_tab import ArchiveTab
 from .views.preview_registry import PreviewRegistry
 from .views.previews import create_default_preview_registry
 from .widgets.job_status_strip import JobStatusStrip
 from .widgets.output_log_dock import OutputLogDock
+from .widgets.tasks_dock import TasksDock
 from .widgets.welcome_view import WelcomeView
 
 logger = logging.getLogger("lotm_forge.ui.main_window")
@@ -93,6 +100,9 @@ class MainWindow(QMainWindow):
         Optional archive session factory forwarded to `ArchiveController`.
     pack_fn : PackCallable | None, default=None
         Optional packer function forwarded to `ArchiveController`.
+    theme_applier : Callable[[str], None] | None, default=None
+        Optional callback applying live theme updates; defaults to updating the
+        running `QApplication` style and Win32 title bar.
     parent : QWidget | None, default=None
         Optional parent widget.
     """
@@ -106,6 +116,7 @@ class MainWindow(QMainWindow):
         write_guard: WritePathGuard | None = None,
         session_factory: SessionFactory | None = None,
         pack_fn: PackCallable | None = None,
+        theme_applier: Callable[[str], None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -126,6 +137,7 @@ class MainWindow(QMainWindow):
             )
         )
         self._write_guard = write_guard if write_guard is not None else WritePathGuard()
+        self._theme_applier = theme_applier
         self._controller = ArchiveController(
             self._job_manager,
             self._settings,
@@ -198,6 +210,11 @@ class MainWindow(QMainWindow):
         return self._log_dock
 
     @property
+    def tasks_dock(self) -> TasksDock:
+        """Collapsible Background Tasks dock widget."""
+        return self._tasks_dock
+
+    @property
     def status_strip(self) -> JobStatusStrip:
         """Status-bar background progress and cancellation strip."""
         return self._status_strip
@@ -213,6 +230,11 @@ class MainWindow(QMainWindow):
         return self._file_menu
 
     @property
+    def edit_menu(self) -> QMenu:
+        """Top-level Edit `QMenu`."""
+        return self._edit_menu
+
+    @property
     def archive_menu(self) -> QMenu:
         """Top-level Archive `QMenu`."""
         return self._archive_menu
@@ -226,6 +248,11 @@ class MainWindow(QMainWindow):
     def main_toolbar(self) -> QToolBar:
         """Primary application `QToolBar`."""
         return self._main_toolbar
+
+    @property
+    def preferences_action(self) -> QAction:
+        """Action opening the application Preferences dialog."""
+        return self._preferences_action
 
     @property
     def extract_selected_action(self) -> QAction:
@@ -261,7 +288,11 @@ class MainWindow(QMainWindow):
             Submitted `OpenArchiveJob` handle, or ``None`` if already open/loading.
         """
         path = Path(file_path)
-        key = normalize_path_key(path)
+        try:
+            key = normalize_path_key(path)
+        except ForgeError:
+            return self._controller.open_archive(path)
+
         existing = self._tabs_by_key.get(key)
         if existing is not None:
             self._tab_widget.setCurrentWidget(existing)
@@ -337,9 +368,13 @@ class MainWindow(QMainWindow):
             return False
 
         widget.cancel_pending_preview()
-        key = normalize_path_key(widget.session.source_path)
-        self._tabs_by_key.pop(key, None)
-        lease_id = self._tab_leases.pop(key, None)
+        key = self._lookup_tab_key(widget)
+        if key is not None:
+            self._tabs_by_key.pop(key, None)
+            lease_id = self._tab_leases.pop(key, None)
+        else:
+            lease_id = None
+
         self._tab_widget.removeTab(index)
         widget.setParent(None)
         widget.deleteLater()
@@ -387,7 +422,18 @@ class MainWindow(QMainWindow):
             self.open_archive(path)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        """Persist window layout, release archive sessions, and stop workers."""
+        """Confirm active-job exit if enabled, persist layout, and stop workers."""
+        active_user_jobs = self._job_manager.active_job_count(
+            category=JobCategory.USER,
+        )
+        if (
+            self._settings.confirm_exit_with_active_jobs
+            and active_user_jobs > 0
+            and not self._confirm_exit_with_active_jobs(active_user_jobs)
+        ):
+            event.ignore()
+            return
+
         self._is_closing = True
         self._controller.mark_closing()
         self._capture_window_layout()
@@ -397,6 +443,67 @@ class MainWindow(QMainWindow):
             self._job_manager.shutdown()
         self._release_closed_session_leases()
         super().closeEvent(event)
+
+    def _lookup_tab_key(self, tab: ArchiveTab) -> str | None:
+        """Find the normalized path key registered for `tab`."""
+        for key, candidate in self._tabs_by_key.items():
+            if candidate is tab:
+                return key
+        return None
+
+    def _confirm_exit_with_active_jobs(self, active_count: int) -> bool:
+        """Prompt before cancelling active user operations and closing the app."""
+        noun = "operation is" if active_count == 1 else "operations are"
+        choice = QMessageBox.question(
+            self,
+            "Cancel Active Operations and Exit?",
+            f"{active_count} background {noun} still running.\n\n"
+            "Do you want to cancel active operations and exit?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return choice == QMessageBox.StandardButton.Yes
+
+    def _prompt_preferences(self) -> PreferencesResult | None:
+        """Display `PreferencesDialog` and return updated values if accepted."""
+        dialog = PreferencesDialog(self._settings, parent=self)
+        if dialog.exec() == int(QDialog.DialogCode.Accepted):
+            return dialog.preferences_result()
+        return None
+
+    def _apply_theme(self, theme: str) -> None:
+        """Apply a light or dark theme live to the application and title bar."""
+        if self._theme_applier is not None:
+            self._theme_applier(theme)
+            return
+
+        from lotm_forge.app import (
+            apply_application_style,
+            apply_window_title_bar_theme,
+        )
+
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            apply_application_style(app, theme)
+        apply_window_title_bar_theme(self, theme)
+
+    def _update_preview_limits(
+        self,
+        max_text_bytes: int,
+        max_hex_bytes: int,
+    ) -> None:
+        """Update built-in text and hex viewer memory caps on the active registry."""
+        for reg in self._preview_registry.registered_viewers():
+            if reg.viewer_id == "text":
+                self._preview_registry.register(
+                    replace(reg, max_bytes=max_text_bytes),
+                )
+            elif reg.viewer_id == "hex":
+                updated_hex = replace(reg, max_bytes=max_hex_bytes)
+                if self._preview_registry.fallback.viewer_id == "hex":
+                    self._preview_registry.set_fallback(updated_hex)
+                else:
+                    self._preview_registry.register(updated_hex)
 
     def _build_central_widget(self) -> None:
         """Build the stacked Welcome view and multi-tab archive workspace."""
@@ -416,9 +523,13 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self._central_stack)
 
     def _build_docks_and_status(self) -> None:
-        """Attach the Output Log dock and status-bar worker progress strip."""
+        """Attach Output Log, Background Tasks dock, and status-bar strip."""
         self._log_dock = OutputLogDock(self)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self._log_dock)
+
+        self._tasks_dock = TasksDock(self._job_manager, self)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self._tasks_dock)
+        self._tasks_dock.hide()
 
         self._status_strip = JobStatusStrip(self._job_manager, self)
         bar = self.statusBar()
@@ -430,6 +541,13 @@ class MainWindow(QMainWindow):
         self._open_action = QAction("&Open Archive...", self)
         self._open_action.setShortcut(QKeySequence.StandardKey.Open)
         self._open_action.triggered.connect(self._on_open_archive_dialog)
+
+        self._preferences_action = QAction("&Preferences...", self)
+        self._preferences_action.setShortcut(QKeySequence("Ctrl+,"))
+        self._preferences_action.setToolTip(
+            "Configure theme, preview memory limits, and exit safety",
+        )
+        self._preferences_action.triggered.connect(self._on_preferences_action)
 
         self._extract_selected_action = QAction("Extract &Selected...", self)
         self._extract_selected_action.setShortcut(QKeySequence("Ctrl+E"))
@@ -455,14 +573,16 @@ class MainWindow(QMainWindow):
         self._pack_action.triggered.connect(self._on_pack_directory_action)
 
         self._close_tab_action = QAction("&Close Tab", self)
-        self._close_tab_action.setShortcut(QKeySequence.StandardKey.Close)
+        self._close_tab_action.setShortcuts(
+            [QKeySequence("Ctrl+W"), QKeySequence("Ctrl+F4")],
+        )
         self._close_tab_action.triggered.connect(self._on_close_current_tab)
 
         self._close_all_action = QAction("Close &All Tabs", self)
         self._close_all_action.triggered.connect(self.close_all_tabs)
 
         self._exit_action = QAction("E&xit", self)
-        self._exit_action.setShortcut(QKeySequence.StandardKey.Quit)
+        self._exit_action.setShortcut(QKeySequence("Ctrl+Q"))
         self._exit_action.triggered.connect(self.close)
 
         self._about_action = QAction(f"&About {APP_NAME}", self)
@@ -479,6 +599,9 @@ class MainWindow(QMainWindow):
         self._file_menu.addSeparator()
         self._file_menu.addAction(self._exit_action)
 
+        self._edit_menu = menu_bar.addMenu("&Edit")
+        self._edit_menu.addAction(self._preferences_action)
+
         self._archive_menu = menu_bar.addMenu("&Archive")
         self._archive_menu.addAction(self._extract_selected_action)
         self._archive_menu.addAction(self._extract_all_action)
@@ -487,6 +610,7 @@ class MainWindow(QMainWindow):
 
         self._view_menu = menu_bar.addMenu("&View")
         self._view_menu.addAction(self._log_dock.toggleViewAction())
+        self._view_menu.addAction(self._tasks_dock.toggleViewAction())
 
         self._help_menu = menu_bar.addMenu("&Help")
         self._help_menu.addAction(self._about_action)
@@ -515,6 +639,12 @@ class MainWindow(QMainWindow):
 
         self._status_strip.log_message.connect(self._log_dock.append_log)
         self._status_strip.status_message.connect(self._on_status_message)
+        self._status_strip.tasks_toggle_requested.connect(
+            self._on_toggle_tasks_dock,
+        )
+
+        self._tasks_dock.log_message.connect(self._log_dock.append_log)
+        self._tasks_dock.status_message.connect(self._on_status_message)
 
         self._job_manager.session_closed.connect(
             self._release_closed_session_leases,
@@ -526,6 +656,46 @@ class MainWindow(QMainWindow):
         self._controller.settings_changed.connect(self._save_settings)
         self._controller.log_message.connect(self._log_dock.append_log)
         self._controller.status_message.connect(self._on_status_message)
+
+    @Slot()
+    def _on_toggle_tasks_dock(self) -> None:
+        """Toggle visibility of the Background Tasks dock panel."""
+        should_show = self._tasks_dock.isHidden()
+        self._tasks_dock.setVisible(should_show)
+        if should_show:
+            self._tasks_dock.raise_()
+
+    @Slot()
+    def _on_preferences_action(self) -> None:
+        """Open Preferences, apply changed settings live, and persist to disk."""
+        result = self._prompt_preferences()
+        if result is None:
+            return
+
+        theme_changed = result.theme != self._settings.theme
+        limits_changed = (
+            result.preview_max_text_bytes != self._settings.preview_max_text_bytes
+            or result.preview_max_hex_bytes != self._settings.preview_max_hex_bytes
+        )
+
+        self._settings.theme = result.theme
+        self._settings.preview_max_text_bytes = result.preview_max_text_bytes
+        self._settings.preview_max_hex_bytes = result.preview_max_hex_bytes
+        self._settings.confirm_exit_with_active_jobs = (
+            result.confirm_exit_with_active_jobs
+        )
+
+        if theme_changed:
+            self._apply_theme(result.theme)
+        if limits_changed:
+            self._update_preview_limits(
+                result.preview_max_text_bytes,
+                result.preview_max_hex_bytes,
+            )
+
+        self._save_settings()
+        self.append_log("Updated preferences.")
+        self.statusBar().showMessage("Preferences saved.", 3_000)
 
     @Slot()
     def _release_closed_session_leases(self) -> None:
@@ -637,7 +807,14 @@ class MainWindow(QMainWindow):
             self._job_manager.request_close_session(result.session)
             return
 
-        key = normalize_path_key(result.session.source_path)
+        try:
+            key = normalize_path_key(result.session.source_path)
+        except ForgeError as exc:
+            self._job_manager.request_close_session(result.session)
+            self.append_log(str(exc), level="ERROR")
+            self.statusBar().showMessage(exc.user_message, 5_000)
+            return
+
         existing = self._tabs_by_key.get(key)
         if existing is not None:
             self._job_manager.request_close_session(result.session)

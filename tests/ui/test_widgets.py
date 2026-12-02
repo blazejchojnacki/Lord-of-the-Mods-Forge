@@ -10,7 +10,6 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
 
 import pytest
 from pytestqt.qtbot import QtBot
@@ -380,7 +379,9 @@ def test_tasks_dock_rows_progress_per_task_cancel_and_cancel_all(
         assert dock.is_empty_label_visible is True
 
         # Cancel untracked job when manager reports True logs job_id fallback.
-        cancel_fn: Callable[[str], bool] = lambda _jid: True
+        def cancel_fn(_jid: str) -> bool:
+            return True
+
         monkeypatch.setattr(manager, "cancel_job", cancel_fn)
         assert dock.cancel_task("ghost-id") is True
         assert any("ghost-id" in msg for msg, _lvl in logs)

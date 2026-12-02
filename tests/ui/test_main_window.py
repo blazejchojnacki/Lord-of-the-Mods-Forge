@@ -1,6 +1,6 @@
 """
 @file tests/ui/test_main_window.py
-@brief pytest-qt tests for MainWindow shell, tabs, recent files, and drops.
+@brief pytest-qt tests for MainWindow shell, tabs, preferences, and close safety.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods Forge (lotm-forge) project.
@@ -16,9 +16,11 @@ from typing import ClassVar
 
 import pytest
 from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
-from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QKeySequence
+from PySide6.QtWidgets import QDialog, QMessageBox
 from pytestqt.qtbot import QtBot
 
+import lotm_forge.app as app_module
 import lotm_forge.ui.controllers.archive_controller as controller_module
 import lotm_forge.ui.main_window as main_window_module
 from lotm_forge import APP_NAME
@@ -31,10 +33,16 @@ from lotm_forge.core.session import (
 from lotm_forge.core.settings import AppSettings, SettingsStore
 from lotm_forge.core.tree_builder import build_archive_tree
 from lotm_forge.core.write_guard import WritePathGuard
+from lotm_forge.ui.dialogs.preferences_dialog import PreferencesResult
 from lotm_forge.ui.main_window import MainWindow, _extract_big_urls
-from lotm_forge.ui.views.previews import create_default_preview_registry
+from lotm_forge.ui.views.preview_registry import PreviewRegistration, PreviewRegistry
+from lotm_forge.ui.views.previews import (
+    HexPreviewWidget,
+    TextPreviewWidget,
+    create_default_preview_registry,
+)
 from lotm_forge.workers.archive_jobs import OpenArchiveResult
-from lotm_forge.workers.job_manager import BaseJob, JobManager
+from lotm_forge.workers.job_manager import BaseJob, JobCategory, JobManager
 
 
 class _FakeWindowSession:
@@ -95,11 +103,13 @@ class _BlockingSessionJob(BaseJob):
 
     def __init__(
         self,
-        session: _FakeWindowSession,
+        session: _FakeWindowSession | None,
         started: threading.Event,
         release: threading.Event,
+        *,
+        category: JobCategory = JobCategory.USER,
     ) -> None:
-        super().__init__("blocking read", session=session)
+        super().__init__("blocking read", session=session, category=category)
         self._started = started
         self._release = release
 
@@ -117,8 +127,12 @@ class _StubMessageBox:
     class Icon:
         Critical = 3
 
+    StandardButton = QMessageBox.StandardButton
+
     shown_errors: ClassVar[list[tuple[str, str, str]]] = []
     shown_abouts: ClassVar[list[tuple[str, str]]] = []
+    shown_questions: ClassVar[list[tuple[str, str]]] = []
+    question_answers: ClassVar[list[QMessageBox.StandardButton]] = []
 
     def __init__(self, _parent: object = None) -> None:
         self._title = ""
@@ -145,6 +159,18 @@ class _StubMessageBox:
     def about(_parent: object, title: str, text: str) -> None:
         _StubMessageBox.shown_abouts.append((title, text))
 
+    @staticmethod
+    def question(
+        _parent: object,
+        title: str,
+        text: str,
+        *_args: object,
+    ) -> QMessageBox.StandardButton:
+        _StubMessageBox.shown_questions.append((title, text))
+        if _StubMessageBox.question_answers:
+            return _StubMessageBox.question_answers.pop(0)
+        return QMessageBox.StandardButton.Yes
+
 
 def test_extract_big_urls_filters_local_big_files(tmp_path: Path) -> None:
     empty_mime = QMimeData()
@@ -165,7 +191,7 @@ def test_extract_big_urls_filters_local_big_files(tmp_path: Path) -> None:
     assert _extract_big_urls(mime) == [big_a, big_b]
 
 
-def test_main_window_defaults_and_layout_persistence(
+def test_main_window_defaults_shortcuts_tasks_dock_and_layout_persistence(
     monkeypatch: pytest.MonkeyPatch,
     qtbot: QtBot,
     tmp_path: Path,
@@ -180,14 +206,31 @@ def test_main_window_defaults_and_layout_persistence(
     assert default_win.tab_widget.count() == 0
     assert default_win.welcome_view is not None
     assert default_win.log_dock.windowTitle() == "Output Log"
+    assert default_win.tasks_dock.windowTitle() == "Background Tasks"
+    assert default_win.tasks_dock.isHidden() is True
     assert default_win.status_strip.is_busy is False
     assert default_win.write_guard is default_win.controller.write_guard
     assert default_win.controller is not None
     assert default_win.file_menu.title() == "&File"
+    assert default_win.edit_menu.title() == "&Edit"
     assert default_win.recent_files_menu.title() == "Open &Recent"
     assert default_win.main_toolbar.windowTitle() == "Main Toolbar"
     assert default_win.preview_registry is not None
     assert default_win.job_manager is not None
+
+    # Verify standard Windows closing and preferences keyboard shortcuts.
+    assert default_win._close_tab_action.shortcuts() == [
+        QKeySequence("Ctrl+W"),
+        QKeySequence("Ctrl+F4"),
+    ]
+    assert default_win._exit_action.shortcut() == QKeySequence("Ctrl+Q")
+    assert default_win.preferences_action.shortcut() == QKeySequence("Ctrl+,")
+
+    # Toggling TasksDock via the status strip button shows and hides it cleanly.
+    default_win.status_strip.tasks_button.click()
+    assert default_win.tasks_dock.isHidden() is False
+    default_win.status_strip.tasks_button.click()
+    assert default_win.tasks_dock.isHidden() is True
     default_win.close()
 
     # Persisted geometry and dock state are restored on next launch.
@@ -215,6 +258,216 @@ def test_main_window_defaults_and_layout_persistence(
     fallback_win = MainWindow(settings_store=store)
     qtbot.addWidget(fallback_win)
     fallback_win.close()
+
+
+def test_main_window_preferences_live_updates_and_default_theme_applier(
+    monkeypatch: pytest.MonkeyPatch,
+    qtbot: QtBot,
+    tmp_path: Path,
+) -> None:
+    store = SettingsStore(tmp_path / "settings.json")
+    applied_themes: list[str] = []
+
+    window = MainWindow(
+        settings_store=store,
+        theme_applier=applied_themes.append,
+    )
+    qtbot.addWidget(window)
+
+    outcomes: list[tuple[int, PreferencesResult]] = [
+        (
+            int(QDialog.DialogCode.Rejected),
+            PreferencesResult("light", 65_536, 1_024, False),
+        ),
+        (
+            int(QDialog.DialogCode.Accepted),
+            PreferencesResult("light", 131_072, 8_192, False),
+        ),
+        (
+            int(QDialog.DialogCode.Accepted),
+            PreferencesResult("light", 131_072, 8_192, True),
+        ),
+    ]
+
+    class _StubPrefsDialog:
+        def __init__(self, _settings: AppSettings, parent: object = None) -> None:
+            self._code, self._result = outcomes.pop(0)
+
+        def exec(self) -> int:
+            return self._code
+
+        def preferences_result(self) -> PreferencesResult:
+            return self._result
+
+    monkeypatch.setattr(main_window_module, "PreferencesDialog", _StubPrefsDialog)
+
+    # Rejected Preferences dialog leaves settings untouched.
+    window.preferences_action.trigger()
+    assert window.settings.theme == "dark"
+    assert applied_themes == []
+
+    # Accepted Preferences updates theme, preview registry caps, and persists.
+    window.preferences_action.trigger()
+    assert window.settings.theme == "light"
+    assert window.settings.preview_max_text_bytes == 131_072
+    assert window.settings.preview_max_hex_bytes == 8_192
+    assert window.settings.confirm_exit_with_active_jobs is False
+    assert applied_themes == ["light"]
+    assert window.preview_registry.resolve(".ini").max_bytes == 131_072
+    assert window.preview_registry.resolve(".w3d").max_bytes == 8_192
+    assert store.load().theme == "light"
+    assert "Updated preferences." in window.log_text
+
+    # Re-accepting with identical theme and limits skips redundant theme apply.
+    window.preferences_action.trigger()
+    assert applied_themes == ["light"]
+    assert window.settings.confirm_exit_with_active_jobs is True
+    window.close()
+
+    # Non-fallback registered hex viewer and default _apply_theme code path.
+    custom_fallback = PreviewRegistration(
+        viewer_id="raw",
+        display_name="Raw Viewer",
+        extensions=frozenset(),
+        max_bytes=512,
+        factory=HexPreviewWidget,
+    )
+    alt_registry = PreviewRegistry(fallback=custom_fallback)
+    alt_registry.register(
+        PreviewRegistration(
+            viewer_id="text",
+            display_name="Text",
+            extensions=frozenset({".ini"}),
+            max_bytes=4096,
+            factory=TextPreviewWidget,
+        ),
+    )
+    alt_registry.register(
+        PreviewRegistration(
+            viewer_id="hex",
+            display_name="Hex",
+            extensions=frozenset({".bin"}),
+            max_bytes=1024,
+            factory=HexPreviewWidget,
+        ),
+    )
+
+    style_calls: list[str] = []
+    title_calls: list[str] = []
+    monkeypatch.setattr(
+        app_module,
+        "apply_application_style",
+        lambda _app, theme: style_calls.append(theme),
+    )
+    monkeypatch.setattr(
+        app_module,
+        "apply_window_title_bar_theme",
+        lambda _win, theme: title_calls.append(theme),
+    )
+
+    default_theme_win = MainWindow(
+        settings_store=SettingsStore(tmp_path / "alt_settings.json"),
+        preview_registry=alt_registry,
+    )
+    qtbot.addWidget(default_theme_win)
+    default_theme_win._apply_theme("dark")
+    assert style_calls == ["dark"]
+    assert title_calls == ["dark"]
+
+    default_theme_win._update_preview_limits(16_384, 2_048)
+    assert alt_registry.resolve(".ini").max_bytes == 16_384
+    assert alt_registry.resolve(".bin").max_bytes == 2_048
+    default_theme_win.close()
+
+
+def test_main_window_close_confirmation_with_active_jobs(
+    monkeypatch: pytest.MonkeyPatch,
+    qtbot: QtBot,
+    tmp_path: Path,
+) -> None:
+    _StubMessageBox.shown_questions.clear()
+    _StubMessageBox.question_answers.clear()
+    monkeypatch.setattr(main_window_module, "QMessageBox", _StubMessageBox)
+
+    store = SettingsStore(tmp_path / "settings.json")
+    manager = JobManager(max_threads=3)
+    window = MainWindow(settings_store=store, job_manager=manager)
+    qtbot.addWidget(window)
+
+    started_1 = threading.Event()
+    release_1 = threading.Event()
+    started_2 = threading.Event()
+    release_2 = threading.Event()
+    bg_started = threading.Event()
+    bg_release = threading.Event()
+
+    try:
+        # 1 active USER job -> singular prompt; declining ignores close.
+        manager.submit(_BlockingSessionJob(None, started_1, release_1))
+        assert started_1.wait(timeout=5.0)
+        _StubMessageBox.question_answers.append(QMessageBox.StandardButton.No)
+
+        assert window.close() is False
+        assert window._is_closing is False
+        assert len(_StubMessageBox.shown_questions) == 1
+        assert "1 background operation is still running." in (
+            _StubMessageBox.shown_questions[0][1]
+        )
+
+        # 2 active USER jobs -> plural prompt; confirming closes the window.
+        manager.submit(_BlockingSessionJob(None, started_2, release_2))
+        assert started_2.wait(timeout=5.0)
+        _StubMessageBox.question_answers.append(QMessageBox.StandardButton.Yes)
+
+        assert window.close() is True
+        assert window._is_closing is True
+        assert "2 background operations are still running." in (
+            _StubMessageBox.shown_questions[1][1]
+        )
+
+        release_1.set()
+        release_2.set()
+        qtbot.waitUntil(lambda: not manager.has_active_jobs(), timeout=5_000)
+
+        # BACKGROUND-only job does not trigger exit confirmation prompt.
+        bg_win = MainWindow(settings_store=store, job_manager=manager)
+        qtbot.addWidget(bg_win)
+        manager.submit(
+            _BlockingSessionJob(
+                None,
+                bg_started,
+                bg_release,
+                category=JobCategory.BACKGROUND,
+            ),
+        )
+        assert bg_started.wait(timeout=5.0)
+        prior_prompts = len(_StubMessageBox.shown_questions)
+        assert bg_win.close() is True
+        assert len(_StubMessageBox.shown_questions) == prior_prompts
+        bg_release.set()
+        qtbot.waitUntil(lambda: not manager.has_active_jobs(), timeout=5_000)
+
+        # Disabled confirmation setting skips prompt even with active USER job.
+        no_prompt_store = SettingsStore(tmp_path / "no_prompt.json")
+        no_prompt_store.save(AppSettings(confirm_exit_with_active_jobs=False))
+        no_prompt_win = MainWindow(
+            settings_store=no_prompt_store,
+            job_manager=manager,
+        )
+        qtbot.addWidget(no_prompt_win)
+        s3 = threading.Event()
+        r3 = threading.Event()
+        manager.submit(_BlockingSessionJob(None, s3, r3))
+        assert s3.wait(timeout=5.0)
+        assert no_prompt_win.close() is True
+        assert len(_StubMessageBox.shown_questions) == prior_prompts
+        r3.set()
+        qtbot.waitUntil(lambda: not manager.has_active_jobs(), timeout=5_000)
+    finally:
+        release_1.set()
+        release_2.set()
+        bg_release.set()
+        manager.shutdown()
 
 
 def test_main_window_open_focus_dedup_and_close_tabs(
@@ -468,6 +721,24 @@ def test_main_window_errors_about_and_defensive_slots(
         assert len(_StubMessageBox.shown_abouts) == 1
         assert APP_NAME in _StubMessageBox.shown_abouts[0][0]
 
+        # Unresolvable paths in open_archive and _on_archive_opened fail safely.
+        def fail_resolve(self: Path, strict: bool = False) -> Path:
+            raise OSError("unresolvable volume")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(Path, "resolve", fail_resolve)
+            assert window.open_archive(tmp_path / "bad.big") is None
+            assert "Unable to resolve path" in _StubMessageBox.shown_errors[-1][1]
+
+            bad_session = _FakeWindowSession(tmp_path / "bad_open.big")
+            bad_result = OpenArchiveResult(
+                session=bad_session,
+                entries=[],
+                tree_root=build_archive_tree([]),
+            )
+            window._on_archive_opened(bad_result)
+            assert bad_session.closed is True
+
         # Defensive _on_archive_opened branches: invalid, write-blocked, dup, closing.
         window._on_archive_opened("not-a-result")
 
@@ -520,7 +791,8 @@ def test_main_window_errors_about_and_defensive_slots(
         window._on_open_path_requested(tmp_path / "ignored.big")
         window._is_closing = False
 
-        # Missing tab lease on close_tab_at still closes tab cleanly.
+        # Untracked tab key still closes cleanly via close_tab_at.
+        window._tabs_by_key.clear()
         window._tab_leases.clear()
         assert window.close_tab_at(0) is True
 

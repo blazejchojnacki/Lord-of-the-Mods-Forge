@@ -246,12 +246,31 @@ def test_archive_controller_open_errors_cancellation_and_prompts(
         controller.show_error_dialog("Simple", ForgeError("No detail"))
         assert _StubErrorBox.shown[-1] == ("Simple", "No detail", "")
 
-        # Cancelled and finished open-job slots.
-        controller._open_jobs["cid"] = tmp_path / "c.big"
+        # Cancelled and finished open-job slots (including key-free fallback).
+        fallback_path = tmp_path / "c.big"
+        controller._open_jobs["cid"] = fallback_path
+        controller._opening_keys.add(normalize_path_key(fallback_path))
         controller._on_open_cancelled("cid", "stopped")
         assert any("Cancelled opening 'c.big'" in msg for msg, _lvl in logs)
+        controller._on_open_finished("cid")
+        assert not controller.is_opening(fallback_path)
+
         controller._on_open_cancelled("unknown", "ignored")
         controller._on_open_finished("unknown")
+
+        # Unresolvable OS paths are handled gracefully in is_opening/open_archive.
+        def fail_resolve(self: Path, strict: bool = False) -> Path:
+            raise OSError("bad drive")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(Path, "resolve", fail_resolve)
+            assert controller.is_opening(tmp_path / "bad.big") is False
+            assert controller.open_archive(tmp_path / "bad.big") is None
+            assert _StubErrorBox.shown[-1][0] == "Open Archive Failed"
+            assert "Unable to resolve path" in _StubErrorBox.shown[-1][1]
+
+            controller._open_jobs["bad-id"] = tmp_path / "bad.big"
+            controller._on_open_finished("bad-id")
 
         # Open-archive native picker forwarding.
         picked = tmp_path / "picked.big"

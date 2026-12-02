@@ -35,7 +35,7 @@ class _TaskRow(QFrame):
         self,
         job_id: str,
         description: str,
-        on_cancel: Callable[[str], None],
+        on_cancel: Callable[[str], object],
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)

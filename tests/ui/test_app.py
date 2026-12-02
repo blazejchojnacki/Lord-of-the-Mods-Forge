@@ -122,23 +122,33 @@ def test_load_theme_stylesheet_dark_light_and_oserror(
 
 
 def test_apply_application_style_sets_fusion_scheme_and_stylesheet(
+    monkeypatch: pytest.MonkeyPatch,
     qtbot: QtBot,
 ) -> None:
     app = QApplication.instance()
     assert isinstance(app, QApplication)
+    hints = app.styleHints()
     prior_qss = app.styleSheet()
-    prior_scheme = app.styleHints().colorScheme()
+    prior_scheme = hints.colorScheme()
+    original_set_scheme = hints.setColorScheme
+    recorded_schemes: list[Qt.ColorScheme] = []
+
+    def spy_set_scheme(scheme: Qt.ColorScheme) -> None:
+        recorded_schemes.append(scheme)
+        original_set_scheme(scheme)
+
+    monkeypatch.setattr(hints, "setColorScheme", spy_set_scheme)
     try:
         apply_application_style(app, "dark")
         assert "QMainWindow" in app.styleSheet()
-        assert app.styleHints().colorScheme() == Qt.ColorScheme.Dark
 
         apply_application_style(app, "light")
         assert app.styleSheet() == ""
-        assert app.styleHints().colorScheme() == Qt.ColorScheme.Light
+
+        assert recorded_schemes == [Qt.ColorScheme.Dark, Qt.ColorScheme.Light]
     finally:
         app.setStyleSheet(prior_qss)
-        app.styleHints().setColorScheme(prior_scheme)
+        original_set_scheme(prior_scheme)
 
 
 def test_apply_window_title_bar_theme_variants(

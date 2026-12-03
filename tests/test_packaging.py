@@ -10,6 +10,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import importlib.util
+import io
 import os
 import subprocess
 import sys
@@ -236,8 +237,12 @@ def test_resolve_build_env_sets_and_prepends_pythonpath(
     src_dir = str(build_nuitka.REPO_ROOT / "src")
 
     monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.delenv("PYTHONUTF8", raising=False)
+    monkeypatch.delenv("PYTHONIOENCODING", raising=False)
     env_empty = build_nuitka._resolve_build_env()
     assert env_empty["PYTHONPATH"] == src_dir
+    assert env_empty["PYTHONUTF8"] == "1"
+    assert env_empty["PYTHONIOENCODING"] == "utf-8"
 
     monkeypatch.setenv("PYTHONPATH", "C:\\extra")
     env_existing = build_nuitka._resolve_build_env()
@@ -283,6 +288,25 @@ def test_run_build_preflight_dry_run_and_failure(
     assert dry_code == 0
     assert "Nuitka command:" in capsys.readouterr().out
     assert called == []
+
+    # Dry run handles legacy cp1252 Windows consoles without UnicodeEncodeError.
+    cp1252_buf = io.BytesIO()
+    cp1252_out = io.TextIOWrapper(cp1252_buf, encoding="cp1252")
+    with monkeypatch.context() as mp:
+        mp.setattr(sys, "stdout", cp1252_out)
+        cp1252_code = build_nuitka.run_build(
+            build_nuitka.BuildConfig(
+                entry_point=entry,
+                output_dir=tmp_path / "out",
+                dry_run=True,
+            ),
+        )
+    cp1252_out.flush()
+    cp1252_text = cp1252_buf.getvalue().decode("cp1252")
+    assert cp1252_code == 0
+    assert "Nuitka command:" in cp1252_text
+    assert "\\u0142" in cp1252_text
+    cp1252_out.detach()
 
     # Non-zero subprocess exit code propagates directly.
     monkeypatch.setattr(

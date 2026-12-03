@@ -213,8 +213,7 @@ def test_extraction_actions_state_and_file_folder_all_flows(
             return str(file_dest), "All Files (*.*)"
 
         monkeypatch.setattr(
-            controller_module.QFileDialog,
-            "getSaveFileName",
+            "lotm_forge.ui.controllers.archive_controller.QFileDialog.getSaveFileName",
             staticmethod(fake_save_name),
         )
 
@@ -238,8 +237,7 @@ def test_extraction_actions_state_and_file_folder_all_flows(
         # Extract virtual folder via ArchiveTab context signal.
         folder_dest = tmp_path / "folder_out"
         monkeypatch.setattr(
-            controller_module.QFileDialog,
-            "getExistingDirectory",
+            "lotm_forge.ui.controllers.archive_controller.QFileDialog.getExistingDirectory",
             staticmethod(lambda *_args, **_kwargs: str(folder_dest)),
         )
         data_node = _select_node(tab, "data")
@@ -252,8 +250,7 @@ def test_extraction_actions_state_and_file_folder_all_flows(
         # Extract All via ArchiveTab signal / action.
         all_dest = tmp_path / "all_out"
         monkeypatch.setattr(
-            controller_module.QFileDialog,
-            "getExistingDirectory",
+            "lotm_forge.ui.controllers.archive_controller.QFileDialog.getExistingDirectory",
             staticmethod(lambda *_args, **_kwargs: str(all_dest)),
         )
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
@@ -290,13 +287,11 @@ def test_extraction_dialog_cancellations_and_orphan_node(
 
         # User cancels folder picker and file picker.
         monkeypatch.setattr(
-            controller_module.QFileDialog,
-            "getExistingDirectory",
+            "lotm_forge.ui.controllers.archive_controller.QFileDialog.getExistingDirectory",
             staticmethod(lambda *_args, **_kwargs: ""),
         )
         monkeypatch.setattr(
-            controller_module.QFileDialog,
-            "getSaveFileName",
+            "lotm_forge.ui.controllers.archive_controller.QFileDialog.getSaveFileName",
             staticmethod(lambda *_args, **_kwargs: ("", "")),
         )
 

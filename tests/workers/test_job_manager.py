@@ -582,14 +582,17 @@ def test_job_manager_shutdown_and_defensive_slot_guards(
             threading.Event().wait(0.01)
         job.cancel_token.raise_if_cancelled()
 
-    manager.submit(_CallableJob(wait_cancel, "shutdown-job", session=session))
-    assert started.wait(timeout=5.0)
-    assert manager.request_close_session(session, cancel_active=False) is False
+    try:
+        manager.submit(_CallableJob(wait_cancel, "shutdown-job", session=session))
+        assert started.wait(timeout=5.0)
+        assert manager.request_close_session(session, cancel_active=False) is False
 
-    # shutdown() cancels, waits, and closes pending sessions before queued slots drain.
-    assert manager.shutdown(timeout_ms=5_000) is True
-    assert session.closed is True
-    QCoreApplication.processEvents()
+        # shutdown() cancels, waits, and closes pending sessions before drain.
+        assert manager.shutdown(timeout_ms=5_000) is True
+        assert session.closed is True
+        QCoreApplication.processEvents()
+    finally:
+        manager.shutdown()
 
     # Defensive slot guards for unknown or already-cleaned job IDs.
     started_payloads: list[tuple[str, str]] = []
@@ -638,13 +641,16 @@ def test_job_manager_shutdown_skips_non_pending_leases(qtbot: QtBot) -> None:
         while not job.cancel_token.is_cancelled:
             threading.Event().wait(0.01)
 
-    manager.submit(_CallableJob(wait_cancel, "keep-open", session=session))
-    assert started.wait(timeout=5.0)
+    try:
+        manager.submit(_CallableJob(wait_cancel, "keep-open", session=session))
+        assert started.wait(timeout=5.0)
 
-    # Without request_close_session, shutdown() must not close the session itself.
-    assert manager.shutdown(timeout_ms=5_000) is True
-    assert session.closed is False
-    QCoreApplication.processEvents()
+        # Without request_close_session, shutdown() must not close the session itself.
+        assert manager.shutdown(timeout_ms=5_000) is True
+        assert session.closed is False
+        QCoreApplication.processEvents()
+    finally:
+        manager.shutdown()
 
 
 def test_job_manager_cancel_session_jobs_ignores_stale_id(qtbot: QtBot) -> None:

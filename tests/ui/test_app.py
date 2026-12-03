@@ -9,6 +9,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+import ctypes
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,22 +44,21 @@ def test_configure_windows_app_id_variants(
             calls.append(app_id)
             return 0
 
-    monkeypatch.setattr(app_module.sys, "platform", "linux")
+    monkeypatch.setattr("lotm_forge.app.sys.platform", "linux")
     monkeypatch.setattr(
-        app_module.ctypes,
-        "windll",
+        "lotm_forge.app.ctypes.windll",
         SimpleNamespace(shell32=_FakeShell32()),
         raising=False,
     )
     configure_windows_app_id("lotm.forge")
     assert calls == []
 
-    monkeypatch.setattr(app_module.sys, "platform", "win32")
+    monkeypatch.setattr("lotm_forge.app.sys.platform", "win32")
     configure_windows_app_id("lotm.forge")
     assert calls == ["lotm.forge"]
 
     # Missing windll and OSError are ignored cleanly.
-    monkeypatch.setattr(app_module.ctypes, "windll", None, raising=False)
+    monkeypatch.setattr("lotm_forge.app.ctypes.windll", None, raising=False)
     configure_windows_app_id("lotm.forge")
 
     class _FailingShell32:
@@ -66,8 +66,7 @@ def test_configure_windows_app_id_variants(
             raise OSError("shell32 unavailable")
 
     monkeypatch.setattr(
-        app_module.ctypes,
-        "windll",
+        "lotm_forge.app.ctypes.windll",
         SimpleNamespace(shell32=_FailingShell32()),
         raising=False,
     )
@@ -87,21 +86,21 @@ def test_load_app_icon_present_missing_and_error(
     pixmap.fill(Qt.GlobalColor.darkYellow)
     assert pixmap.save(str(icon_file), "PNG")
 
-    monkeypatch.setattr(app_module.resources, "files", lambda _pkg: icon_dir)
+    monkeypatch.setattr("lotm_forge.app.resources.files", lambda _pkg: icon_dir)
     loaded = load_app_icon()
     assert not loaded.isNull()
 
     # Missing icon file returns a null QIcon cleanly.
     empty_dir = tmp_path / "empty_icons"
     empty_dir.mkdir()
-    monkeypatch.setattr(app_module.resources, "files", lambda _pkg: empty_dir)
+    monkeypatch.setattr("lotm_forge.app.resources.files", lambda _pkg: empty_dir)
     assert load_app_icon().isNull()
 
     # OSError / ModuleNotFoundError returns a null QIcon cleanly.
     def fail_files(_pkg: str) -> object:
         raise ModuleNotFoundError("no icons pkg")
 
-    monkeypatch.setattr(app_module.resources, "files", fail_files)
+    monkeypatch.setattr("lotm_forge.app.resources.files", fail_files)
     assert load_app_icon().isNull()
 
 
@@ -109,16 +108,21 @@ def test_load_theme_stylesheet_dark_light_and_oserror(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     dark_qss = load_theme_stylesheet("dark")
+    light_qss = load_theme_stylesheet("light")
     assert "QMainWindow" in dark_qss
     assert "QTreeView" in dark_qss
     assert load_theme_stylesheet("  DARK ") == dark_qss
-    assert load_theme_stylesheet("light") == ""
+    assert "QLabel#welcomeTitleLabel" in light_qss
+    assert "QLabel#validationErrorLabel" in light_qss
+    assert load_theme_stylesheet("  LIGHT ") == light_qss
+    assert load_theme_stylesheet("unknown") == ""
 
     def fail_resources(_pkg: str) -> object:
         raise OSError("missing theme")
 
-    monkeypatch.setattr(app_module.resources, "files", fail_resources)
+    monkeypatch.setattr("lotm_forge.app.resources.files", fail_resources)
     assert load_theme_stylesheet("dark") == ""
+    assert load_theme_stylesheet("light") == ""
 
 
 def test_apply_application_style_sets_fusion_scheme_and_stylesheet(
@@ -143,7 +147,8 @@ def test_apply_application_style_sets_fusion_scheme_and_stylesheet(
         assert "QMainWindow" in app.styleSheet()
 
         apply_application_style(app, "light")
-        assert app.styleSheet() == ""
+        assert "QLabel#welcomeTitleLabel" in app.styleSheet()
+        assert "QMainWindow" not in app.styleSheet()
 
         assert recorded_schemes == [Qt.ColorScheme.Dark, Qt.ColorScheme.Light]
     finally:
@@ -163,18 +168,17 @@ def test_apply_window_title_bar_theme_variants(
         def DwmSetWindowAttribute(
             self,
             _hwnd: object,
-            attr: object,
+            attr: ctypes.c_uint,
             _value: object,
             _size: object,
         ) -> int:
-            dwm_calls.append(int(getattr(attr, "value", attr)))
+            dwm_calls.append(attr.value)
             return 0
 
     # Non-Windows platform is a no-op.
-    monkeypatch.setattr(app_module.sys, "platform", "linux")
+    monkeypatch.setattr("lotm_forge.app.sys.platform", "linux")
     monkeypatch.setattr(
-        app_module.ctypes,
-        "windll",
+        "lotm_forge.app.ctypes.windll",
         SimpleNamespace(dwmapi=_FakeDwmapi()),
         raising=False,
     )
@@ -182,7 +186,7 @@ def test_apply_window_title_bar_theme_variants(
     assert dwm_calls == []
 
     # Windows platform applies dark mode, caption color, and text color.
-    monkeypatch.setattr(app_module.sys, "platform", "win32")
+    monkeypatch.setattr("lotm_forge.app.sys.platform", "win32")
     monkeypatch.setattr(widget, "winId", lambda: 1234)
     apply_window_title_bar_theme(widget, "dark")
     assert dwm_calls == [20, 35, 36]
@@ -198,7 +202,7 @@ def test_apply_window_title_bar_theme_variants(
     assert dwm_calls == []
 
     monkeypatch.setattr(widget, "winId", lambda: 1234)
-    monkeypatch.setattr(app_module.ctypes, "windll", None, raising=False)
+    monkeypatch.setattr("lotm_forge.app.ctypes.windll", None, raising=False)
     apply_window_title_bar_theme(widget, "dark")
 
     # DWM OSError is swallowed cleanly.
@@ -207,8 +211,7 @@ def test_apply_window_title_bar_theme_variants(
             raise OSError("dwmapi failed")
 
     monkeypatch.setattr(
-        app_module.ctypes,
-        "windll",
+        "lotm_forge.app.ctypes.windll",
         SimpleNamespace(dwmapi=_FailingDwmapi()),
         raising=False,
     )
@@ -316,17 +319,18 @@ def test_run_app_launches_window_opens_archives_and_cleans_up(
     )
     monkeypatch.setattr(app_module, "load_app_icon", lambda: valid_icon)
     monkeypatch.setattr(app_module, "MainWindow", _StubWindow)
+
+    def record_title_bar(_win: object, theme: str) -> None:
+        events.append("titleBar")
+        title_bar_themes.append(theme)
+
     monkeypatch.setattr(
         app_module,
         "apply_window_title_bar_theme",
-        lambda _win, theme: (
-            events.append("titleBar"),
-            title_bar_themes.append(theme),
-        ),
+        record_title_bar,
     )
     monkeypatch.setattr(
-        app_module.QCoreApplication,
-        "sendPostedEvents",
+        "lotm_forge.app.QCoreApplication.sendPostedEvents",
         lambda _obj, _ev: events.append("sendPostedEvents"),
     )
 
@@ -334,7 +338,7 @@ def test_run_app_launches_window_opens_archives_and_cleans_up(
         events.append("singleShot")
         callback()
 
-    monkeypatch.setattr(app_module.QTimer, "singleShot", immediate_single_shot)
+    monkeypatch.setattr("lotm_forge.app.QTimer.singleShot", immediate_single_shot)
 
     store = SettingsStore(tmp_path / "custom_settings.json")
     store.save(AppSettings(theme="light"))

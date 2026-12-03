@@ -92,10 +92,15 @@ def test_lotm_pack_browse_preview_extract_and_close_contract(
 
         extract_dir = tmp_path / "extracted"
         extract_events: list[ProgressInfo] = []
+
+        def record_extract(info: ProgressInfo) -> bool:
+            extract_events.append(info)
+            return True
+
         session.extract(
             extract_dir,
             filter_pattern="data\\ini\\*",
-            progress_callback=lambda info: (extract_events.append(info), True)[1],
+            progress_callback=record_extract,
         )
         assert len(extract_events) > 0
         assert (extract_dir / "data" / "ini" / "weapon.ini").read_bytes() == (
@@ -110,10 +115,15 @@ def test_lotm_pack_browse_preview_extract_and_close_contract(
 
         empty_out = tmp_path / "single_empty.txt"
         empty_events: list[ProgressInfo] = []
+
+        def record_empty(info: ProgressInfo) -> bool:
+            empty_events.append(info)
+            return True
+
         written_empty = session.extract_entry_to_file(
             "data\\empty.txt",
             empty_out,
-            progress_callback=lambda info: (empty_events.append(info), True)[1],
+            progress_callback=record_empty,
         )
         assert written_empty == 0
         assert empty_out.read_bytes() == b""

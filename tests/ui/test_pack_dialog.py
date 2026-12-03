@@ -18,7 +18,6 @@ from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
 from pytestqt.qtbot import QtBot
 
 import lotm_forge.ui.controllers.archive_controller as controller_module
-import lotm_forge.ui.dialogs.pack_dialog as pack_dialog_module
 from lotm_forge.core.errors import ArchiveValidationError
 from lotm_forge.core.session import (
     ArchiveEntryInfo,
@@ -256,7 +255,10 @@ def test_pack_dialog_overwrite_confirmation(
         prompts.append((title, text))
         return answers.pop(0)
 
-    monkeypatch.setattr(pack_dialog_module.QMessageBox, "question", fake_question)
+    monkeypatch.setattr(
+        "lotm_forge.ui.dialogs.pack_dialog.QMessageBox.question",
+        fake_question,
+    )
 
     # Declining overwrite keeps the dialog open.
     dialog.accept()
@@ -295,8 +297,7 @@ def test_pack_dialog_browse_and_output_path_suggestion(
 
     # Cancelled source browse leaves inputs unchanged.
     monkeypatch.setattr(
-        pack_dialog_module.QFileDialog,
-        "getExistingDirectory",
+        "lotm_forge.ui.dialogs.pack_dialog.QFileDialog.getExistingDirectory",
         staticmethod(lambda *_args, **_kwargs: ""),
     )
     dialog._on_browse_source()
@@ -320,8 +321,7 @@ def test_pack_dialog_browse_and_output_path_suggestion(
         return "", ""
 
     monkeypatch.setattr(
-        pack_dialog_module.QFileDialog,
-        "getSaveFileName",
+        "lotm_forge.ui.dialogs.pack_dialog.QFileDialog.getSaveFileName",
         staticmethod(cancel_save),
     )
     dialog._on_browse_output()
@@ -336,8 +336,7 @@ def test_pack_dialog_browse_and_output_path_suggestion(
 
     # Selecting a source directory suggests an output path in initial_output_dir.
     monkeypatch.setattr(
-        pack_dialog_module.QFileDialog,
-        "getExistingDirectory",
+        "lotm_forge.ui.dialogs.pack_dialog.QFileDialog.getExistingDirectory",
         staticmethod(lambda *_args, **_kwargs: str(src_dir)),
     )
     dialog._on_browse_source()
@@ -360,8 +359,7 @@ def test_pack_dialog_browse_and_output_path_suggestion(
         return str(custom_out), "BIG Archives (*.big)"
 
     monkeypatch.setattr(
-        pack_dialog_module.QFileDialog,
-        "getSaveFileName",
+        "lotm_forge.ui.dialogs.pack_dialog.QFileDialog.getSaveFileName",
         staticmethod(pick_save),
     )
     dialog._on_browse_output()

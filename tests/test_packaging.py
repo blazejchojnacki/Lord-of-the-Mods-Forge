@@ -189,6 +189,7 @@ def test_stage_dist_docs_and_create_release_zip(tmp_path: Path) -> None:
     repo_root.mkdir()
     (repo_root / "LICENSE").write_text("GPLv3", encoding="utf-8")
     (repo_root / "README.md").write_text("# Forge", encoding="utf-8")
+    (repo_root / "THIRD_PARTY_NOTICES.md").write_text("Notices", encoding="utf-8")
 
     dist_dir = tmp_path / "entry_point.dist"
     nested = dist_dir / "themes"
@@ -199,6 +200,9 @@ def test_stage_dist_docs_and_create_release_zip(tmp_path: Path) -> None:
     build_nuitka._stage_dist_docs(dist_dir, repo_root)
     assert (dist_dir / "LICENSE").read_text(encoding="utf-8") == "GPLv3"
     assert (dist_dir / "README.md").read_text(encoding="utf-8") == "# Forge"
+    assert (dist_dir / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8") == (
+        "Notices"
+    )
 
     # Missing docs in an empty repo root are skipped safely.
     empty_dist = tmp_path / "empty.dist"
@@ -220,6 +224,7 @@ def test_stage_dist_docs_and_create_release_zip(tmp_path: Path) -> None:
     assert names == {
         "lotm-forge-0.1.0-win64/LICENSE",
         "lotm-forge-0.1.0-win64/README.md",
+        "lotm-forge-0.1.0-win64/THIRD_PARTY_NOTICES.md",
         "lotm-forge-0.1.0-win64/lotm-forge.exe",
         "lotm-forge-0.1.0-win64/themes/dark.qss",
     }

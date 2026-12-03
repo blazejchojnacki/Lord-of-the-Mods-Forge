@@ -33,14 +33,14 @@ def test_preferences_dialog_defaults_bounds_and_result(qtbot: QtBot) -> None:
     assert dialog.text_limit_spin.minimum() == MIN_PREVIEW_MAX_TEXT_BYTES // 1024
     assert dialog.text_limit_spin.maximum() == MAX_PREVIEW_MAX_TEXT_BYTES // 1024
     assert dialog.text_limit_spin.value() == DEFAULT_PREVIEW_MAX_TEXT_BYTES // 1024
-    assert dialog.hex_limit_spin.minimum() == MIN_PREVIEW_MAX_HEX_BYTES
-    assert dialog.hex_limit_spin.maximum() == MAX_PREVIEW_MAX_HEX_BYTES
-    assert dialog.hex_limit_spin.value() == DEFAULT_PREVIEW_MAX_HEX_BYTES
+    assert dialog.hex_limit_spin.minimum() == MIN_PREVIEW_MAX_HEX_BYTES // 1024
+    assert dialog.hex_limit_spin.maximum() == MAX_PREVIEW_MAX_HEX_BYTES // 1024
+    assert dialog.hex_limit_spin.value() == DEFAULT_PREVIEW_MAX_HEX_BYTES // 1024
     assert dialog.confirm_exit_checkbox.isChecked() is True
 
     dialog.theme_combo.setCurrentIndex(dialog.theme_combo.findData("light"))
     dialog.text_limit_spin.setValue(256)
-    dialog.hex_limit_spin.setValue(8_192)
+    dialog.hex_limit_spin.setValue(8)
     dialog.confirm_exit_checkbox.setChecked(False)
 
     assert dialog.preferences_result() == PreferencesResult(
@@ -68,7 +68,7 @@ def test_preferences_dialog_clamps_inputs_and_restores_defaults(
 
     assert dialog.theme_combo.currentData() == "dark"
     assert dialog.text_limit_spin.value() == MAX_PREVIEW_MAX_TEXT_BYTES // 1024
-    assert dialog.hex_limit_spin.value() == MIN_PREVIEW_MAX_HEX_BYTES
+    assert dialog.hex_limit_spin.value() == MIN_PREVIEW_MAX_HEX_BYTES // 1024
     assert dialog.confirm_exit_checkbox.isChecked() is False
 
     # Clicking Cancel button via _on_button_clicked does not reset values.

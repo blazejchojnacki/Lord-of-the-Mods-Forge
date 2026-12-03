@@ -25,6 +25,7 @@ from lotm_forge.core.errors import (
     ArchiveValidationError,
     ForgeError,
 )
+from lotm_forge.core.paths import normalize_path_key
 from lotm_forge.core.session import (
     ArchiveEntryInfo,
     PreviewPayload,
@@ -33,7 +34,7 @@ from lotm_forge.core.session import (
 from lotm_forge.core.settings import AppSettings
 from lotm_forge.core.tree_builder import TreeNode, build_archive_tree
 from lotm_forge.core.write_guard import WritePathGuard
-from lotm_forge.ui.controllers import ArchiveController, normalize_path_key
+from lotm_forge.ui.controllers import ArchiveController
 from lotm_forge.ui.dialogs.pack_dialog import PackRequest
 from lotm_forge.workers.archive_jobs import OpenArchiveResult, PackDirectoryResult
 from lotm_forge.workers.job_manager import JobManager
@@ -275,8 +276,7 @@ def test_archive_controller_open_errors_cancellation_and_prompts(
         # Open-archive native picker forwarding.
         picked = tmp_path / "picked.big"
         monkeypatch.setattr(
-            controller_module.QFileDialog,
-            "getOpenFileNames",
+            "lotm_forge.ui.controllers.archive_controller.QFileDialog.getOpenFileNames",
             staticmethod(lambda *_a, **_kw: ([str(picked)], "BIG")),
         )
         assert controller.prompt_open_archive_paths() == [picked]
@@ -326,13 +326,11 @@ def test_archive_controller_extract_and_pack_workflows(
     try:
         # Cancelled extract pickers and orphan node return None.
         monkeypatch.setattr(
-            controller_module.QFileDialog,
-            "getExistingDirectory",
+            "lotm_forge.ui.controllers.archive_controller.QFileDialog.getExistingDirectory",
             staticmethod(lambda *_a, **_kw: ""),
         )
         monkeypatch.setattr(
-            controller_module.QFileDialog,
-            "getSaveFileName",
+            "lotm_forge.ui.controllers.archive_controller.QFileDialog.getSaveFileName",
             staticmethod(lambda *_a, **_kw: ("", "")),
         )
         assert controller.prompt_and_extract_all(session) is None
@@ -344,8 +342,7 @@ def test_archive_controller_extract_and_pack_workflows(
         out_file = tmp_path / "weapon.ini"
         out_dir = tmp_path / "extracted"
         monkeypatch.setattr(
-            controller_module.QFileDialog,
-            "getSaveFileName",
+            "lotm_forge.ui.controllers.archive_controller.QFileDialog.getSaveFileName",
             staticmethod(lambda *_a, **_kw: (str(out_file), "All")),
         )
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
@@ -354,8 +351,7 @@ def test_archive_controller_extract_and_pack_workflows(
         assert controller.write_guard.has_active_writes() is False
 
         monkeypatch.setattr(
-            controller_module.QFileDialog,
-            "getExistingDirectory",
+            "lotm_forge.ui.controllers.archive_controller.QFileDialog.getExistingDirectory",
             staticmethod(lambda *_a, **_kw: str(out_dir)),
         )
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
@@ -434,6 +430,12 @@ def test_archive_controller_extract_and_pack_workflows(
         controller._pack_jobs["cid"] = True
         controller._on_pack_succeeded("cid", PackDirectoryResult(src_dir, packed_big))
         assert len(open_requests) == 1
+
+        shown_before_closing = len(_StubErrorBox.shown)
+        controller._on_open_failed("late-open", "ignored during close")
+        controller._on_extract_failed("late-extract", "ignored during close")
+        controller._on_pack_failed("late-pack", "ignored during close")
+        assert len(_StubErrorBox.shown) == shown_before_closing
     finally:
         manager.shutdown()
 

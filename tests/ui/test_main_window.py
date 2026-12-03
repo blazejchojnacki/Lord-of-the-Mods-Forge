@@ -723,6 +723,42 @@ def test_main_window_errors_about_and_defensive_slots(
         assert len(_StubMessageBox.shown_abouts) == 1
         assert APP_NAME in _StubMessageBox.shown_abouts[0][0]
 
+        # Open Logs Folder action (success, openUrl False warning, mkdir OSError).
+        monkeypatch.setenv("APPDATA", str(tmp_path))
+        opened_urls: list[QUrl] = []
+        open_url_result = True
+
+        def fake_open_url(url: QUrl) -> bool:
+            opened_urls.append(url)
+            return open_url_result
+
+        monkeypatch.setattr(
+            "lotm_forge.ui.main_window.QDesktopServices.openUrl",
+            staticmethod(fake_open_url),
+        )
+        window.open_logs_action.trigger()
+        expected_logs = tmp_path / "lotm-forge" / "logs"
+        assert expected_logs.is_dir()
+        assert opened_urls == [QUrl.fromLocalFile(str(expected_logs))]
+
+        open_url_result = False
+        window.open_logs_action.trigger()
+        assert "Could not open logs folder:" in window.log_text
+
+        def fail_mkdir(
+            _self: Path,
+            mode: int = 0o777,
+            parents: bool = False,
+            exist_ok: bool = False,
+        ) -> None:
+            raise OSError("logs permission denied")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(Path, "mkdir", fail_mkdir)
+            window.open_logs_action.trigger()
+            assert _StubMessageBox.shown_errors[-1][0] == "Open Logs Folder Failed"
+            assert "logs permission denied" in _StubMessageBox.shown_errors[-1][2]
+
         # Unresolvable paths in open_archive and _on_archive_opened fail safely.
         def fail_resolve(self: Path, strict: bool = False) -> Path:
             raise OSError("unresolvable volume")
@@ -831,18 +867,21 @@ def test_main_window_file_dialog_welcome_buttons_and_drag_drop(
     try:
         # WelcomeView Pack Directory button routes to controller pack prompt.
         pack_prompted: list[bool] = []
+
+        def record_pack_prompt() -> None:
+            pack_prompted.append(True)
+
         monkeypatch.setattr(
             window.controller,
             "prompt_and_pack_directory",
-            lambda: pack_prompted.append(True) or None,
+            record_pack_prompt,
         )
         window.welcome_view.pack_button.click()
         assert pack_prompted == [True]
 
         # Open Archive file dialog wiring via WelcomeView Open button.
         monkeypatch.setattr(
-            controller_module.QFileDialog,
-            "getOpenFileNames",
+            "lotm_forge.ui.controllers.archive_controller.QFileDialog.getOpenFileNames",
             staticmethod(lambda *_args, **_kwargs: ([str(dialog_big)], "BIG")),
         )
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):

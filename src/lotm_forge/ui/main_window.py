@@ -16,10 +16,11 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QMimeData, Qt, Slot
+from PySide6.QtCore import QByteArray, QMimeData, Qt, QUrl, Slot
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
+    QDesktopServices,
     QDragEnterEvent,
     QDropEvent,
     QKeySequence,
@@ -40,7 +41,7 @@ from lotm_forge import APP_NAME, __version__
 from lotm_forge.core import LOTM_VERSION
 from lotm_forge.core.errors import ForgeError, SettingsError
 from lotm_forge.core.paths import normalize_path_key
-from lotm_forge.core.settings import AppSettings, SettingsStore
+from lotm_forge.core.settings import AppSettings, SettingsStore, get_logs_dir
 from lotm_forge.core.tree_builder import TreeNode
 from lotm_forge.core.write_guard import WritePathGuard
 from lotm_forge.workers.archive_jobs import (
@@ -268,6 +269,11 @@ class MainWindow(QMainWindow):
     def pack_directory_action(self) -> QAction:
         """Action opening the Pack Directory into BIG Archive dialog."""
         return self._pack_action
+
+    @property
+    def open_logs_action(self) -> QAction:
+        """Action opening the runtime and crash logs directory."""
+        return self._open_logs_action
 
     def append_log(self, message: str, level: str = "INFO") -> None:
         """Append a timestamped message line to the Output/Log dock."""
@@ -585,6 +591,12 @@ class MainWindow(QMainWindow):
         self._exit_action.setShortcut(QKeySequence("Ctrl+Q"))
         self._exit_action.triggered.connect(self.close)
 
+        self._open_logs_action = QAction("Open &Logs Folder", self)
+        self._open_logs_action.setToolTip(
+            "Open the runtime and crash logs folder in Explorer",
+        )
+        self._open_logs_action.triggered.connect(self._on_open_logs_folder)
+
         self._about_action = QAction(f"&About {APP_NAME}", self)
         self._about_action.triggered.connect(self._show_about_dialog)
 
@@ -613,6 +625,8 @@ class MainWindow(QMainWindow):
         self._view_menu.addAction(self._tasks_dock.toggleViewAction())
 
         self._help_menu = menu_bar.addMenu("&Help")
+        self._help_menu.addAction(self._open_logs_action)
+        self._help_menu.addSeparator()
         self._help_menu.addAction(self._about_action)
 
         self._main_toolbar = QToolBar("Main Toolbar", self)
@@ -877,6 +891,20 @@ class MainWindow(QMainWindow):
     def _on_pack_directory_action(self) -> None:
         """Prompt for source/output paths and start a background directory pack."""
         self._controller.prompt_and_pack_directory()
+
+    @Slot()
+    def _on_open_logs_folder(self) -> None:
+        """Create if needed and open the `%APPDATA%\\lotm-forge\\logs` directory."""
+        logs_dir = get_logs_dir()
+        try:
+            logs_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            err = ForgeError(f"Could not open logs folder '{logs_dir}'.", str(exc))
+            self.append_log(str(err), level="ERROR")
+            self._controller.show_error_dialog("Open Logs Folder Failed", err)
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(logs_dir))):
+            self.append_log(f"Could not open logs folder: {logs_dir}", level="WARNING")
 
     @Slot()
     def _show_about_dialog(self) -> None:

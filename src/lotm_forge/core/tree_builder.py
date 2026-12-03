@@ -207,5 +207,4 @@ __all__ = [
     "TreeNode",
     "build_archive_tree",
     "iter_node_files",
-    "normalize_virtual_path",
 ]

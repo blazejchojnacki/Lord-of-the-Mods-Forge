@@ -89,14 +89,18 @@ def load_theme_stylesheet(theme_name: str = "dark") -> str:
     Returns
     -------
     str
-        QSS stylesheet text, or ``""`` when using the default Fusion light palette.
+        QSS stylesheet text, or ``""`` if the theme name is unknown or unreadable.
     """
     normalized = theme_name.strip().lower()
-    if normalized != "dark":
+    if normalized == "dark":
+        filename = "dark.qss"
+    elif normalized == "light":
+        filename = "light.qss"
+    else:
         return ""
     try:
         theme_file = resources.files("lotm_forge.ui.resources.themes").joinpath(
-            "dark.qss",
+            filename,
         )
         return theme_file.read_text(encoding="utf-8")
     except OSError as exc:

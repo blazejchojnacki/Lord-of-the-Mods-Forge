@@ -112,7 +112,7 @@ class PreferencesDialog(QDialog):
 
     @property
     def hex_limit_spin(self) -> QSpinBox:
-        """Binary hex preview memory cap spinbox (in bytes)."""
+        """Binary hex preview memory cap spinbox (in KiB)."""
         return self._hex_limit_spin
 
     @property
@@ -139,7 +139,7 @@ class PreferencesDialog(QDialog):
         return PreferencesResult(
             theme=theme,
             preview_max_text_bytes=self._text_limit_spin.value() * _BYTES_PER_KIB,
-            preview_max_hex_bytes=self._hex_limit_spin.value(),
+            preview_max_hex_bytes=self._hex_limit_spin.value() * _BYTES_PER_KIB,
             confirm_exit_with_active_jobs=self._confirm_exit_checkbox.isChecked(),
         )
 
@@ -183,13 +183,12 @@ class PreferencesDialog(QDialog):
         text_row.addWidget(self._text_limit_spin, stretch=1)
         text_row.addWidget(self._text_limit_hint)
 
+        min_hex_kib = max(1, MIN_PREVIEW_MAX_HEX_BYTES // _BYTES_PER_KIB)
+        max_hex_kib = max(min_hex_kib, MAX_PREVIEW_MAX_HEX_BYTES // _BYTES_PER_KIB)
         self._hex_limit_spin = QSpinBox(self)
-        self._hex_limit_spin.setRange(
-            MIN_PREVIEW_MAX_HEX_BYTES,
-            MAX_PREVIEW_MAX_HEX_BYTES,
-        )
-        self._hex_limit_spin.setSingleStep(1024)
-        self._hex_limit_spin.setSuffix(" B")
+        self._hex_limit_spin.setRange(min_hex_kib, max_hex_kib)
+        self._hex_limit_spin.setSingleStep(1)
+        self._hex_limit_spin.setSuffix(" KiB")
         self._hex_limit_spin.setToolTip(
             f"Allowed range: {format_byte_size(MIN_PREVIEW_MAX_HEX_BYTES)} to "
             f"{format_byte_size(MAX_PREVIEW_MAX_HEX_BYTES)}",
@@ -247,12 +246,13 @@ class PreferencesDialog(QDialog):
         self._text_limit_spin.setValue(text_kib)
         self._on_text_limit_changed(text_kib)
 
-        clamped_hex = max(
+        hex_kib = _clamp_kib(
+            preview_max_hex_bytes,
             MIN_PREVIEW_MAX_HEX_BYTES,
-            min(MAX_PREVIEW_MAX_HEX_BYTES, preview_max_hex_bytes),
+            MAX_PREVIEW_MAX_HEX_BYTES,
         )
-        self._hex_limit_spin.setValue(clamped_hex)
-        self._on_hex_limit_changed(clamped_hex)
+        self._hex_limit_spin.setValue(hex_kib)
+        self._on_hex_limit_changed(hex_kib)
 
         self._confirm_exit_checkbox.setChecked(confirm_exit_with_active_jobs)
 
@@ -264,9 +264,11 @@ class PreferencesDialog(QDialog):
         )
 
     @Slot(int)
-    def _on_hex_limit_changed(self, byte_value: int) -> None:
+    def _on_hex_limit_changed(self, kib_value: int) -> None:
         """Update the human-readable size readout beside the hex limit spinbox."""
-        self._hex_limit_hint.setText(f"({format_byte_size(byte_value)})")
+        self._hex_limit_hint.setText(
+            f"({format_byte_size(kib_value * _BYTES_PER_KIB)})",
+        )
 
     @Slot(QAbstractButton)
     def _on_button_clicked(self, button: QAbstractButton) -> None:

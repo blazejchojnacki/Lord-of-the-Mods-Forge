@@ -555,6 +555,8 @@ class ArchiveController(QObject):
     @Slot(str, object)
     def _on_open_failed(self, job_id: str, error: object) -> None:
         """Handle failed archive open jobs with logging and a user dialog."""
+        if self._is_closing:
+            return
         path = self._open_jobs.get(job_id)
         forge_err = (
             error
@@ -618,6 +620,8 @@ class ArchiveController(QObject):
     @Slot(str, object)
     def _on_extract_failed(self, _job_id: str, error: object) -> None:
         """Display error feedback when an extraction worker fails."""
+        if self._is_closing:
+            return
         forge_err = (
             error
             if isinstance(error, ForgeError)
@@ -651,6 +655,8 @@ class ArchiveController(QObject):
     @Slot(str, object)
     def _on_pack_failed(self, _job_id: str, error: object) -> None:
         """Display error feedback when a directory packing worker fails."""
+        if self._is_closing:
+            return
         forge_err = (
             error
             if isinstance(error, ForgeError)
@@ -669,5 +675,4 @@ class ArchiveController(QObject):
 
 __all__ = [
     "ArchiveController",
-    "normalize_path_key",
 ]

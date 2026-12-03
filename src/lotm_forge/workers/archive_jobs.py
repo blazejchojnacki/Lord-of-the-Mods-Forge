@@ -68,6 +68,7 @@ class PackCallable(Protocol):
         self,
         source_dir: str | os.PathLike[str],
         output_file: str | os.PathLike[str],
+        /,
         *,
         progress_callback: ProgressCallback | None = None,
     ) -> Path:

@@ -1,0 +1,64 @@
+/*
+ * @file src/lotm_forge/ui/resources/themes/light.qss
+ * @brief Semantic widget styles complementing the default Fusion light palette.
+ *
+ * Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
+ * Part of the Lord of the Mods Forge (lotm-forge) project.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+QFrame#taskRowFrame {
+    background-color: #f3f4f6;
+    border: 1px solid #d0d4da;
+    border-radius: 4px;
+}
+
+QLabel#taskRowTitleLabel {
+    font-weight: 600;
+    color: #1e2024;
+}
+
+QLabel#taskRowDetailLabel, QLabel#tasksEmptyLabel {
+    color: #5a6069;
+}
+
+QLabel#welcomeTitleLabel {
+    font-size: 20pt;
+    font-weight: 600;
+    color: #1e2024;
+}
+
+QLabel#welcomeSubtitleLabel {
+    font-size: 10pt;
+    color: #5a6069;
+}
+
+QLabel#previewHeaderLabel {
+    background-color: #eef0f3;
+    border: 1px solid #d0d4da;
+    border-radius: 3px;
+    padding: 5px 8px;
+    color: #1e2024;
+    font-weight: 600;
+}
+
+QLabel#previewTruncationBanner {
+    background-color: #fff4d6;
+    border: 1px solid #d6a236;
+    border-radius: 3px;
+    padding: 4px 8px;
+    color: #704b00;
+}
+
+QLabel#previewPlaceholderLabel {
+    color: #5a6069;
+    padding: 16px;
+}
+
+QLabel#validationErrorLabel {
+    background-color: #fdebec;
+    border: 1px solid #d96b73;
+    border-radius: 3px;
+    padding: 5px 8px;
+    color: #8c1d24;
+}

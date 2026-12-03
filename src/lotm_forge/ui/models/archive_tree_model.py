@@ -21,6 +21,8 @@ from PySide6.QtCore import (
     QSortFilterProxyModel,
     Qt,
 )
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication, QStyle
 
 from lotm_forge.core.tree_builder import TreeNode
 
@@ -163,6 +165,8 @@ class ArchiveTreeModel(QAbstractItemModel):
     ) -> None:
         super().__init__(parent)
         self._root = root_node if root_node is not None else _empty_root()
+        self._dir_icon: QIcon | None = None
+        self._file_icon: QIcon | None = None
 
     @property
     def root_node(self) -> TreeNode:
@@ -316,6 +320,8 @@ class ArchiveTreeModel(QAbstractItemModel):
         column = index.column()
         if role == Qt.ItemDataRole.DisplayRole:
             return self._display_data(node, column)
+        if role == Qt.ItemDataRole.DecorationRole and column == ArchiveColumn.NAME:
+            return self._icon_for_node(node)
         if role == Qt.ItemDataRole.TextAlignmentRole:
             if column in (ArchiveColumn.SIZE, ArchiveColumn.OFFSET):
                 return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
@@ -331,6 +337,16 @@ class ArchiveTreeModel(QAbstractItemModel):
         if role == ArchiveDataRole.SORT:
             return self._sort_data(node, column)
         return None
+
+    def _icon_for_node(self, node: TreeNode) -> QIcon | None:
+        """Return cached standard folder/file icons when a QApplication exists."""
+        if not isinstance(QApplication.instance(), QApplication):
+            return None
+        if self._dir_icon is None or self._file_icon is None:
+            style = QApplication.style()
+            self._dir_icon = style.standardIcon(QStyle.StandardPixmap.SP_DirIcon)
+            self._file_icon = style.standardIcon(QStyle.StandardPixmap.SP_FileIcon)
+        return self._dir_icon if node.is_dir else self._file_icon
 
     def _node_or_root(
         self,

@@ -20,7 +20,11 @@ from lotm_forge.core.errors import SettingsError
 from lotm_forge.core.settings import (
     DEFAULT_PREVIEW_MAX_HEX_BYTES,
     DEFAULT_PREVIEW_MAX_TEXT_BYTES,
+    MAX_PREVIEW_MAX_HEX_BYTES,
+    MAX_PREVIEW_MAX_TEXT_BYTES,
     MAX_RECENT_FILES,
+    MIN_PREVIEW_MAX_HEX_BYTES,
+    MIN_PREVIEW_MAX_TEXT_BYTES,
     AppSettings,
     SettingsStore,
     get_app_data_dir,
@@ -73,7 +77,9 @@ def test_recent_files_add_deduplicate_cap_and_remove(tmp_path: Path) -> None:
 def test_settings_store_missing_file_returns_defaults(tmp_path: Path) -> None:
     store = SettingsStore(tmp_path / "settings.json")
     assert store.config_path == tmp_path / "settings.json"
-    assert store.load() == AppSettings()
+    loaded = store.load()
+    assert loaded == AppSettings()
+    assert loaded.confirm_exit_with_active_jobs is True
 
 
 def test_settings_store_roundtrip_and_no_leftover_temp_files(tmp_path: Path) -> None:
@@ -89,6 +95,7 @@ def test_settings_store_roundtrip_and_no_leftover_temp_files(tmp_path: Path) -> 
         window_state_b64="c3RhdGU=",
         preview_max_text_bytes=65_536,
         preview_max_hex_bytes=1_024,
+        confirm_exit_with_active_jobs=False,
     )
 
     store.save(original)
@@ -126,6 +133,7 @@ def test_settings_store_coerces_invalid_field_values(tmp_path: Path) -> None:
         "theme": "solarized",
         "preview_max_text_bytes": -10,
         "preview_max_hex_bytes": True,
+        "confirm_exit_with_active_jobs": "false",
     }
     config_path.write_text(json.dumps(payload), encoding="utf-8")
 
@@ -136,6 +144,32 @@ def test_settings_store_coerces_invalid_field_values(tmp_path: Path) -> None:
     assert loaded.theme == "dark"
     assert loaded.preview_max_text_bytes == DEFAULT_PREVIEW_MAX_TEXT_BYTES
     assert loaded.preview_max_hex_bytes == DEFAULT_PREVIEW_MAX_HEX_BYTES
+    assert loaded.confirm_exit_with_active_jobs is True
+
+
+def test_settings_store_clamps_preview_limits_to_bounds(tmp_path: Path) -> None:
+    config_path = tmp_path / "settings.json"
+
+    config_path.write_text(
+        json.dumps({"preview_max_text_bytes": 1, "preview_max_hex_bytes": 1}),
+        encoding="utf-8",
+    )
+    low = SettingsStore(config_path).load()
+    assert low.preview_max_text_bytes == MIN_PREVIEW_MAX_TEXT_BYTES
+    assert low.preview_max_hex_bytes == MIN_PREVIEW_MAX_HEX_BYTES
+
+    config_path.write_text(
+        json.dumps(
+            {
+                "preview_max_text_bytes": MAX_PREVIEW_MAX_TEXT_BYTES * 10,
+                "preview_max_hex_bytes": MAX_PREVIEW_MAX_HEX_BYTES * 10,
+            },
+        ),
+        encoding="utf-8",
+    )
+    high = SettingsStore(config_path).load()
+    assert high.preview_max_text_bytes == MAX_PREVIEW_MAX_TEXT_BYTES
+    assert high.preview_max_hex_bytes == MAX_PREVIEW_MAX_HEX_BYTES
 
 
 def test_settings_store_non_list_recent_files_returns_empty(tmp_path: Path) -> None:

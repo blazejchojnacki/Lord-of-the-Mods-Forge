@@ -31,6 +31,8 @@ from lotm_forge.core.session import (
 from lotm_forge.workers.job_manager import (
     BaseJob,
     CancelToken,
+    JobCategory,
+    JobHandle,
     JobManager,
     ProgressThrottler,
 )
@@ -76,12 +78,14 @@ class _CallableJob(BaseJob):
         description: str = "test job",
         *,
         session: _FakeSession | None = None,
+        category: JobCategory = JobCategory.USER,
         progress_interval_sec: float = 0.05,
         clock: Callable[[], float] | None = None,
     ) -> None:
         super().__init__(
             description,
             session=session,
+            category=category,
             progress_interval_sec=progress_interval_sec,
             clock=clock,
         )
@@ -154,8 +158,12 @@ def test_base_job_abstract_execute_and_progress_callback() -> None:
     base = BaseJob("abstract")
     assert base.description == "abstract"
     assert base.session is None
+    assert base.category == JobCategory.USER
     with pytest.raises(NotImplementedError):
         base.execute()
+
+    bg_base = BaseJob("preview", category=JobCategory.BACKGROUND)
+    assert bg_base.category == JobCategory.BACKGROUND
 
     now = 0.0
     job = _CallableJob(lambda _j: None, progress_interval_sec=0.1, clock=lambda: now)
@@ -240,12 +248,16 @@ def test_job_manager_success_and_progress_signals(qtbot: QtBot) -> None:
     progress_updates: list[ProgressInfo] = []
     results: list[object] = []
     active_counts: list[int] = []
+    user_counts: list[int] = []
+    submitted: list[JobHandle] = []
 
+    manager.job_submitted.connect(submitted.append)
     manager.job_started.connect(lambda _jid, desc: events.append(f"start:{desc}"))
     manager.job_progress.connect(lambda _jid, info: progress_updates.append(info))
     manager.job_succeeded.connect(lambda _jid, res: results.append(res))
     manager.job_finished.connect(lambda _jid: events.append("finish"))
     manager.active_count_changed.connect(active_counts.append)
+    manager.user_active_count_changed.connect(user_counts.append)
 
     def work(job: _CallableJob) -> str:
         nonlocal now
@@ -262,15 +274,114 @@ def test_job_manager_success_and_progress_signals(qtbot: QtBot) -> None:
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
             handle = manager.submit(job)
             assert handle.description == "compute"
+            assert handle.category == JobCategory.USER
             assert handle.is_cancelled is False
 
+        assert len(submitted) == 1
+        assert submitted[0] == handle
         assert events == ["start:compute", "finish"]
         assert results == ["ok"]
         assert [p.total_bytes_transferred for p in progress_updates] == [25, 100]
         assert active_counts == [1, 0]
+        assert user_counts == [1, 0]
         assert manager.active_job_count() == 0
         assert manager.has_active_jobs() is False
     finally:
+        manager.shutdown()
+
+
+def test_job_manager_categories_filtering_and_targeted_cancel(qtbot: QtBot) -> None:
+    manager = JobManager(max_threads=2)
+    session = _FakeSession("cat.big")
+    other_session = _FakeSession("other.big")
+    user_counts: list[int] = []
+    submitted: list[JobHandle] = []
+    manager.user_active_count_changed.connect(user_counts.append)
+    manager.job_submitted.connect(submitted.append)
+
+    user_started = threading.Event()
+    user_release = threading.Event()
+    bg_started = threading.Event()
+    bg_release = threading.Event()
+
+    def user_work(_job: _CallableJob) -> str:
+        user_started.set()
+        user_release.wait(timeout=5.0)
+        return "user"
+
+    def bg_work(_job: _CallableJob) -> str:
+        bg_started.set()
+        bg_release.wait(timeout=5.0)
+        return "bg"
+
+    try:
+        user_handle = manager.submit(
+            _CallableJob(
+                user_work,
+                "extract",
+                session=session,
+                category=JobCategory.USER,
+            ),
+        )
+        bg_handle = manager.submit(
+            _CallableJob(
+                bg_work,
+                "preview",
+                session=session,
+                category=JobCategory.BACKGROUND,
+            ),
+        )
+        assert user_started.wait(timeout=5.0)
+        assert bg_started.wait(timeout=5.0)
+
+        assert [h.category for h in submitted] == [
+            JobCategory.USER,
+            JobCategory.BACKGROUND,
+        ]
+        # Background submission does not trigger user_active_count_changed.
+        assert user_counts == [1]
+
+        assert manager.active_job_count() == 2
+        assert manager.active_job_count(category=JobCategory.USER) == 1
+        assert manager.active_job_count(category=JobCategory.BACKGROUND) == 1
+        assert manager.active_job_count(session) == 2
+        assert manager.active_job_count(session, category=JobCategory.USER) == 1
+        assert manager.active_job_count(session, category=JobCategory.BACKGROUND) == 1
+        assert manager.active_job_count(other_session, category=JobCategory.USER) == 0
+        assert manager.has_active_jobs(category=JobCategory.USER) is True
+        assert manager.has_active_jobs(session, category=JobCategory.BACKGROUND) is True
+
+        assert [h.job_id for h in manager.active_jobs()] == [
+            user_handle.job_id,
+            bg_handle.job_id,
+        ]
+        assert [h.job_id for h in manager.active_jobs(category=JobCategory.USER)] == [
+            user_handle.job_id,
+        ]
+        assert [
+            h.job_id for h in manager.active_jobs(category=JobCategory.BACKGROUND)
+        ] == [bg_handle.job_id]
+
+        assert manager.get_job_category(user_handle.job_id) == JobCategory.USER
+        assert manager.get_job_category(bg_handle.job_id) == JobCategory.BACKGROUND
+        assert manager.get_job_category("unknown-id") is None
+
+        # Cancelling USER category leaves BACKGROUND uncancelled.
+        assert manager.cancel_all(category=JobCategory.USER) == 1
+        assert user_handle.is_cancelled is True
+        assert bg_handle.is_cancelled is False
+
+        assert manager.cancel_all(category=JobCategory.BACKGROUND) == 1
+        assert bg_handle.is_cancelled is True
+
+        user_release.set()
+        bg_release.set()
+        qtbot.waitUntil(lambda: not manager.has_active_jobs(), timeout=5_000)
+        assert user_counts == [1, 0]
+        assert manager.get_job_category(user_handle.job_id) is None
+    finally:
+        user_release.set()
+        bg_release.set()
         manager.shutdown()
 
 
@@ -471,14 +582,17 @@ def test_job_manager_shutdown_and_defensive_slot_guards(
             threading.Event().wait(0.01)
         job.cancel_token.raise_if_cancelled()
 
-    manager.submit(_CallableJob(wait_cancel, "shutdown-job", session=session))
-    assert started.wait(timeout=5.0)
-    assert manager.request_close_session(session, cancel_active=False) is False
+    try:
+        manager.submit(_CallableJob(wait_cancel, "shutdown-job", session=session))
+        assert started.wait(timeout=5.0)
+        assert manager.request_close_session(session, cancel_active=False) is False
 
-    # shutdown() cancels, waits, and closes pending sessions before queued slots drain.
-    assert manager.shutdown(timeout_ms=5_000) is True
-    assert session.closed is True
-    QCoreApplication.processEvents()
+        # shutdown() cancels, waits, and closes pending sessions before drain.
+        assert manager.shutdown(timeout_ms=5_000) is True
+        assert session.closed is True
+        QCoreApplication.processEvents()
+    finally:
+        manager.shutdown()
 
     # Defensive slot guards for unknown or already-cleaned job IDs.
     started_payloads: list[tuple[str, str]] = []
@@ -527,13 +641,16 @@ def test_job_manager_shutdown_skips_non_pending_leases(qtbot: QtBot) -> None:
         while not job.cancel_token.is_cancelled:
             threading.Event().wait(0.01)
 
-    manager.submit(_CallableJob(wait_cancel, "keep-open", session=session))
-    assert started.wait(timeout=5.0)
+    try:
+        manager.submit(_CallableJob(wait_cancel, "keep-open", session=session))
+        assert started.wait(timeout=5.0)
 
-    # Without request_close_session, shutdown() must not close the session itself.
-    assert manager.shutdown(timeout_ms=5_000) is True
-    assert session.closed is False
-    QCoreApplication.processEvents()
+        # Without request_close_session, shutdown() must not close the session itself.
+        assert manager.shutdown(timeout_ms=5_000) is True
+        assert session.closed is False
+        QCoreApplication.processEvents()
+    finally:
+        manager.shutdown()
 
 
 def test_job_manager_cancel_session_jobs_ignores_stale_id(qtbot: QtBot) -> None:
@@ -552,6 +669,7 @@ def test_job_manager_cancel_session_jobs_ignores_stale_id(qtbot: QtBot) -> None:
         # Inject a stale ID to verify defensive branch inside cancel_session_jobs.
         lease: Any = manager._leases[id(session)]
         lease.active_job_ids.add("ghost-job-id")
+        assert manager.active_job_count(session, category=JobCategory.USER) == 1
         assert manager.cancel_session_jobs(session) == 1
         lease.active_job_ids.discard("ghost-job-id")
         assert handle.is_cancelled is True

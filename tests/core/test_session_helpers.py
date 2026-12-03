@@ -248,10 +248,15 @@ def test_extract_entry_zero_byte_fallback_and_temp_creation_error(
 
     events: list[ProgressInfo] = []
     out_file = tmp_path / "empty.txt"
+
+    def record_progress(info: ProgressInfo) -> bool:
+        events.append(info)
+        return True
+
     written = session.extract_entry_to_file(
         "empty.txt",
         out_file,
-        progress_callback=lambda info: (events.append(info), True)[1],
+        progress_callback=record_progress,
     )
     assert written == 0
     assert out_file.read_bytes() == b""

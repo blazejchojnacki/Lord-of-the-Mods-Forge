@@ -16,6 +16,7 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from enum import StrEnum
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal, Slot
 
@@ -33,6 +34,13 @@ from lotm_forge.core.session import (
 logger = logging.getLogger("lotm_forge.workers.job_manager")
 
 DEFAULT_PROGRESS_INTERVAL_SEC = 0.05
+
+
+class JobCategory(StrEnum):
+    """Classification distinguishing user-initiated tasks from internal previews."""
+
+    USER = "user"
+    BACKGROUND = "background"
 
 
 class CancelToken:
@@ -181,6 +189,9 @@ class BaseJob(QRunnable):
         Short human-readable description shown in logs and error dialogs.
     session : ArchiveSessionProtocol | None, default=None
         Optional archive session leased for the lifetime of this job.
+    category : JobCategory, default=JobCategory.USER
+        Execution category distinguishing user-initiated operations from
+        internal UI background previews.
     progress_interval_sec : float, default=DEFAULT_PROGRESS_INTERVAL_SEC
         Minimum interval in seconds between emitted progress signals.
     clock : Callable[[], float] | None, default=None
@@ -197,6 +208,7 @@ class BaseJob(QRunnable):
         description: str,
         *,
         session: ArchiveSessionProtocol | None = None,
+        category: JobCategory = JobCategory.USER,
         progress_interval_sec: float = DEFAULT_PROGRESS_INTERVAL_SEC,
         clock: Callable[[], float] | None = None,
     ) -> None:
@@ -205,6 +217,7 @@ class BaseJob(QRunnable):
         self._job_id = uuid.uuid4().hex
         self._description = description
         self._session = session
+        self._category = category
         self._cancel_token = CancelToken()
         self._signals = JobSignals()
         self._throttler = ProgressThrottler(
@@ -226,6 +239,11 @@ class BaseJob(QRunnable):
     def session(self) -> ArchiveSessionProtocol | None:
         """Archive session leased by this job, if any."""
         return self._session
+
+    @property
+    def category(self) -> JobCategory:
+        """Execution category (user-initiated task or internal background work)."""
+        return self._category
 
     @property
     def cancel_token(self) -> CancelToken:
@@ -322,12 +340,15 @@ class JobHandle:
         Per-job signal carrier.
     cancel_token : CancelToken
         Cooperative cancellation token.
+    category : JobCategory, default=JobCategory.USER
+        Execution category for UI progress and shutdown policies.
     """
 
     job_id: str
     description: str
     signals: JobSignals
     cancel_token: CancelToken
+    category: JobCategory = JobCategory.USER
 
     @property
     def is_cancelled(self) -> bool:
@@ -384,6 +405,7 @@ class JobManager(QObject):
     targeting that session.
     """
 
+    job_submitted = Signal(object)
     job_started = Signal(str, str)
     job_progress = Signal(str, object)
     job_succeeded = Signal(str, object)
@@ -391,6 +413,7 @@ class JobManager(QObject):
     job_cancelled = Signal(str, str)
     job_finished = Signal(str)
     active_count_changed = Signal(int)
+    user_active_count_changed = Signal(int)
     session_closed = Signal(object)
 
     def __init__(
@@ -426,43 +449,114 @@ class JobManager(QObject):
     def active_job_count(
         self,
         session: ArchiveSessionProtocol | None = None,
+        *,
+        category: JobCategory | None = None,
     ) -> int:
         """
-        Return the number of currently active jobs, globally or for a session.
+        Return the number of active jobs, optionally filtered by session/category.
 
         Parameters
         ----------
         session : ArchiveSessionProtocol | None, default=None
             Optional archive session to filter by.
+        category : JobCategory | None, default=None
+            Optional job category to filter by.
 
         Returns
         -------
         int
-            Count of in-flight jobs.
+            Count of matching in-flight jobs.
         """
         if session is None:
-            return len(self._running_jobs)
+            if category is None:
+                return len(self._running_jobs)
+            return sum(
+                1
+                for running in self._running_jobs.values()
+                if running.job.category == category
+            )
+
         lease = self._leases.get(id(session))
-        return len(lease.active_job_ids) if lease is not None else 0
+        if lease is None:
+            return 0
+        if category is None:
+            return len(lease.active_job_ids)
+        return sum(
+            1
+            for job_id in lease.active_job_ids
+            if (running := self._running_jobs.get(job_id)) is not None
+            and running.job.category == category
+        )
 
     def has_active_jobs(
         self,
         session: ArchiveSessionProtocol | None = None,
+        *,
+        category: JobCategory | None = None,
     ) -> bool:
         """
-        Check whether any jobs are currently running, globally or for a session.
+        Check whether any matching jobs are currently running.
 
         Parameters
         ----------
         session : ArchiveSessionProtocol | None, default=None
             Optional archive session to check.
+        category : JobCategory | None, default=None
+            Optional job category to filter by.
 
         Returns
         -------
         bool
             ``True`` if at least one matching job is active.
         """
-        return self.active_job_count(session) > 0
+        return self.active_job_count(session, category=category) > 0
+
+    def active_jobs(
+        self,
+        *,
+        category: JobCategory | None = None,
+    ) -> list[JobHandle]:
+        """
+        Return `JobHandle` snapshots for all active jobs matching `category`.
+
+        Parameters
+        ----------
+        category : JobCategory | None, default=None
+            Optional category filter; returns all active jobs when ``None``.
+
+        Returns
+        -------
+        list[JobHandle]
+            Active job handles in submission order.
+        """
+        return [
+            JobHandle(
+                job_id=running.job.job_id,
+                description=running.job.description,
+                signals=running.job.signals,
+                cancel_token=running.job.cancel_token,
+                category=running.job.category,
+            )
+            for running in self._running_jobs.values()
+            if category is None or running.job.category == category
+        ]
+
+    def get_job_category(self, job_id: str) -> JobCategory | None:
+        """
+        Return the `JobCategory` of an active job, or ``None`` if not active.
+
+        Parameters
+        ----------
+        job_id : str
+            Unique job identifier.
+
+        Returns
+        -------
+        JobCategory | None
+            Category of the active job, or ``None`` if unknown/finished.
+        """
+        running = self._running_jobs.get(job_id)
+        return running.job.category if running is not None else None
 
     def is_session_closing(self, session: ArchiveSessionProtocol) -> bool:
         """
@@ -529,15 +623,23 @@ class JobManager(QObject):
         job.signals.cancelled.connect(self._on_job_cancelled, queued)
         job.signals.finished.connect(self._on_job_finished, queued)
 
-        self.active_count_changed.emit(len(self._running_jobs))
-        self._thread_pool.start(job)
-
-        return JobHandle(
+        handle = JobHandle(
             job_id=job.job_id,
             description=job.description,
             signals=job.signals,
             cancel_token=job.cancel_token,
+            category=job.category,
         )
+
+        self.active_count_changed.emit(len(self._running_jobs))
+        if job.category == JobCategory.USER:
+            self.user_active_count_changed.emit(
+                self.active_job_count(category=JobCategory.USER),
+            )
+        self.job_submitted.emit(handle)
+        self._thread_pool.start(job)
+
+        return handle
 
     def cancel_job(self, job_id: str) -> bool:
         """
@@ -582,16 +684,25 @@ class JobManager(QObject):
                 cancelled += 1
         return cancelled
 
-    def cancel_all(self) -> int:
+    def cancel_all(self, *, category: JobCategory | None = None) -> int:
         """
-        Request cooperative cancellation for every active job in this manager.
+        Request cooperative cancellation for active jobs matching `category`.
+
+        Parameters
+        ----------
+        category : JobCategory | None, default=None
+            Optional category filter; cancels every active job when ``None``.
 
         Returns
         -------
         int
             Number of active jobs signalled to cancel.
         """
-        running_jobs = list(self._running_jobs.values())
+        running_jobs = [
+            running
+            for running in self._running_jobs.values()
+            if category is None or running.job.category == category
+        ]
         for running in running_jobs:
             running.job.cancel()
         return len(running_jobs)
@@ -706,12 +817,17 @@ class JobManager(QObject):
 
         self.job_finished.emit(job_id)
         self.active_count_changed.emit(len(self._running_jobs))
+        if running.job.category == JobCategory.USER:
+            self.user_active_count_changed.emit(
+                self.active_job_count(category=JobCategory.USER),
+            )
 
 
 __all__ = [
     "DEFAULT_PROGRESS_INTERVAL_SEC",
     "BaseJob",
     "CancelToken",
+    "JobCategory",
     "JobHandle",
     "JobManager",
     "JobSignals",

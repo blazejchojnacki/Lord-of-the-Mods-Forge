@@ -1,6 +1,6 @@
 """
 @file src/lotm_forge/app.py
-@brief Qt application bootstrap, Fusion theming, and MainWindow launcher.
+@brief Qt application bootstrap, theming, icon loading, and MainWindow launcher.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods Forge (lotm-forge) project.
@@ -9,19 +9,72 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+import ctypes
 import logging
+import sys
 from collections.abc import Sequence
 from importlib import resources
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, QEvent, QTimer
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication, QWidget
 
 from lotm_forge import APP_NAME, APP_SHORT_NAME, __version__
 from lotm_forge.core.settings import SettingsStore
 from lotm_forge.ui.main_window import MainWindow
 
 logger = logging.getLogger("lotm_forge.app")
+
+_WINDOWS_APP_USER_MODEL_ID = "lotm.forge"
+_DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+_DWMWA_CAPTION_COLOR = 35
+_DWMWA_TEXT_COLOR = 36
+_DWMWA_COLOR_DEFAULT = 0xFFFFFFFF
+_DARK_CAPTION_COLORREF = 0x00302D2B  # #2b2d30 in Win32 COLORREF (0x00BBGGRR)
+_DARK_TEXT_COLORREF = 0x00E5E1DF  # #dfe1e5 in Win32 COLORREF (0x00BBGGRR)
+
+
+def configure_windows_app_id(app_id: str = _WINDOWS_APP_USER_MODEL_ID) -> None:
+    """
+    Set the Windows AppUserModelID so the taskbar uses the app icon.
+
+    Parameters
+    ----------
+    app_id : str, default="lotm.forge"
+        Explicit Windows application user model identifier.
+    """
+    if sys.platform != "win32":
+        return
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return
+    try:
+        windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
+    except (AttributeError, OSError) as exc:
+        logger.debug("Could not set Windows AppUserModelID: %s", exc)
+
+
+def load_app_icon() -> QIcon:
+    """
+    Load the bundled `icon.ico` application icon if present.
+
+    Returns
+    -------
+    QIcon
+        Loaded multi-resolution icon, or a null `QIcon` if unavailable.
+    """
+    try:
+        icon_ref = resources.files("lotm_forge.ui.resources.icons").joinpath(
+            "icon.ico",
+        )
+        with resources.as_file(icon_ref) as icon_path:
+            if not icon_path.is_file():
+                return QIcon()
+            return QIcon(str(icon_path))
+    except (ModuleNotFoundError, OSError) as exc:
+        logger.warning("Could not load application icon: %s", exc)
+        return QIcon()
 
 
 def load_theme_stylesheet(theme_name: str = "dark") -> str:
@@ -36,14 +89,18 @@ def load_theme_stylesheet(theme_name: str = "dark") -> str:
     Returns
     -------
     str
-        QSS stylesheet text, or ``""`` when using the default Fusion light palette.
+        QSS stylesheet text, or ``""`` if the theme name is unknown or unreadable.
     """
     normalized = theme_name.strip().lower()
-    if normalized != "dark":
+    if normalized == "dark":
+        filename = "dark.qss"
+    elif normalized == "light":
+        filename = "light.qss"
+    else:
         return ""
     try:
         theme_file = resources.files("lotm_forge.ui.resources.themes").joinpath(
-            "dark.qss",
+            filename,
         )
         return theme_file.read_text(encoding="utf-8")
     except OSError as exc:
@@ -53,7 +110,7 @@ def load_theme_stylesheet(theme_name: str = "dark") -> str:
 
 def apply_application_style(app: QApplication, theme: str = "dark") -> None:
     """
-    Configure the Qt Fusion style and apply the selected theme stylesheet.
+    Configure the Qt Fusion style, color scheme, and theme stylesheet.
 
     Parameters
     ----------
@@ -62,8 +119,69 @@ def apply_application_style(app: QApplication, theme: str = "dark") -> None:
     theme : str, default="dark"
         Theme name (``"dark"`` or ``"light"``).
     """
+    normalized = theme.strip().lower()
     app.setStyle("Fusion")
-    app.setStyleSheet(load_theme_stylesheet(theme))
+    color_scheme = Qt.ColorScheme.Dark if normalized == "dark" else Qt.ColorScheme.Light
+    app.styleHints().setColorScheme(color_scheme)
+    app.setStyleSheet(load_theme_stylesheet(normalized))
+
+
+def apply_window_title_bar_theme(
+    window: QWidget,
+    theme: str = "dark",
+) -> None:
+    """
+    Match the native Windows title bar color to the active application theme.
+
+    Parameters
+    ----------
+    window : QWidget
+        Top-level Qt window whose native title bar should be styled.
+    theme : str, default="dark"
+        Active theme name (``"dark"`` or ``"light"``).
+    """
+    if sys.platform != "win32":
+        return
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return
+
+    hwnd = int(window.winId())
+    if hwnd == 0:
+        return
+
+    is_dark = theme.strip().lower() == "dark"
+    dark_mode = ctypes.c_int(1 if is_dark else 0)
+    caption_color = ctypes.c_uint32(
+        _DARK_CAPTION_COLORREF if is_dark else _DWMWA_COLOR_DEFAULT,
+    )
+    text_color = ctypes.c_uint32(
+        _DARK_TEXT_COLORREF if is_dark else _DWMWA_COLOR_DEFAULT,
+    )
+
+    try:
+        dwm_set = windll.dwmapi.DwmSetWindowAttribute
+        hwnd_ptr = ctypes.c_void_p(hwnd)
+        dwm_set(
+            hwnd_ptr,
+            ctypes.c_uint(_DWMWA_USE_IMMERSIVE_DARK_MODE),
+            ctypes.byref(dark_mode),
+            ctypes.c_uint(ctypes.sizeof(dark_mode)),
+        )
+        dwm_set(
+            hwnd_ptr,
+            ctypes.c_uint(_DWMWA_CAPTION_COLOR),
+            ctypes.byref(caption_color),
+            ctypes.c_uint(ctypes.sizeof(caption_color)),
+        )
+        dwm_set(
+            hwnd_ptr,
+            ctypes.c_uint(_DWMWA_TEXT_COLOR),
+            ctypes.byref(text_color),
+            ctypes.c_uint(ctypes.sizeof(text_color)),
+        )
+    except (AttributeError, OSError) as exc:
+        logger.debug("Could not style Windows title bar: %s", exc)
 
 
 def create_application(argv: Sequence[str] | None = None) -> QApplication:
@@ -92,6 +210,12 @@ def create_application(argv: Sequence[str] | None = None) -> QApplication:
     return app
 
 
+def _open_initial_archives(window: MainWindow, archives: Sequence[Path]) -> None:
+    """Open each startup archive path passed on the command line."""
+    for path in archives:
+        window.open_archive(path)
+
+
 def run_app(
     initial_archives: Sequence[Path] = (),
     *,
@@ -112,24 +236,31 @@ def run_app(
     int
         Qt application exit code.
     """
+    configure_windows_app_id()
     app = create_application()
     store = settings_store if settings_store is not None else SettingsStore()
     settings = store.load()
     apply_application_style(app, settings.theme)
 
+    icon = load_app_icon()
+    if not icon.isNull():
+        app.setWindowIcon(icon)
+
     window = MainWindow(settings_store=store)
+    apply_window_title_bar_theme(window, settings.theme)
     window.show()
 
     archives_to_open = list(initial_archives)
     if archives_to_open:
         QTimer.singleShot(
             0,
-            lambda: [window.open_archive(path) for path in archives_to_open],
+            lambda: _open_initial_archives(window, archives_to_open),
         )
 
     try:
         return app.exec()
     finally:
+        app.processEvents()
         window.deleteLater()
         QCoreApplication.sendPostedEvents(None, int(QEvent.Type.DeferredDelete))
         app.processEvents()
@@ -137,7 +268,10 @@ def run_app(
 
 __all__ = [
     "apply_application_style",
+    "apply_window_title_bar_theme",
+    "configure_windows_app_id",
     "create_application",
+    "load_app_icon",
     "load_theme_stylesheet",
     "run_app",
 ]

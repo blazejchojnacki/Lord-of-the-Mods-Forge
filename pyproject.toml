@@ -12,7 +12,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "lotm-forge"
 version = "0.1.0"
-description = "Desktop modding workbench for Battle for Middle-Earth powered by Lord of the Mods (lotm)."
+description = "Desktop modding workbench for Battle for Middle-earth powered by Lord of the Mods (lotm)."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "GPL-3.0-or-later"
@@ -29,13 +29,14 @@ keywords = [
     "lotm",
 ]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
-    "Environment :: X11 Applications :: Qt",
+    "Development Status :: 3 - Alpha",
+    "Environment :: Win32 (MS Windows)",
     "Intended Audience :: Developers",
     "Intended Audience :: End Users/Desktop",
     "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Games/Entertainment",
     "Topic :: System :: Archiving",
     "Typing :: Typed",
@@ -49,6 +50,7 @@ dependencies = [
 Homepage = "https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge"
 Repository = "https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge"
 Issues = "https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/issues"
+Changelog = "https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/blob/main/docs/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = [
@@ -69,12 +71,12 @@ lotm-forge = "lotm_forge.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-lotm_forge = ["ui/resources/themes/*.qss"]
+lotm_forge = ["py.typed", "ui/resources/themes/*.qss", "ui/resources/icons/*.ico"]
 
 [tool.ruff]
 target-version = "py312"
 line-length = 88
-src = ["src", "tests"]
+src = ["src", "tests", "packaging"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
@@ -85,6 +87,10 @@ strict = true
 mypy_path = "src"
 packages = ["lotm_forge"]
 warn_unreachable = true
+
+[[tool.mypy.overrides]]
+module = ["tests.*"]
+warn_unreachable = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -97,3 +103,4 @@ branch = true
 
 [tool.coverage.report]
 show_missing = true
+fail_under = 95

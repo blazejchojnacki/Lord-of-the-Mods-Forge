@@ -32,6 +32,7 @@ from .errors import (
     OperationCancelledError,
     raise_translated_archive_error,
 )
+from .paths import resolve_path
 
 
 @dataclass(frozen=True, slots=True)
@@ -620,7 +621,7 @@ def pack_directory(
             was_cancelled=was_cancelled,
         )
 
-    return output_path.resolve()
+    return resolve_path(output_path)
 
 
 __all__ = [

@@ -14,9 +14,12 @@ from .pack_dialog import (
     PackRequest,
     validate_pack_paths,
 )
+from .preferences_dialog import PreferencesDialog, PreferencesResult
 
 __all__ = [
     "PackDirectoryDialog",
     "PackRequest",
+    "PreferencesDialog",
+    "PreferencesResult",
     "validate_pack_paths",
 ]

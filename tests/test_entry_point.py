@@ -9,7 +9,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+import contextlib
 import faulthandler
+import io
 import logging
 import sys
 from pathlib import Path
@@ -36,6 +38,7 @@ def test_arg_parser_parses_debug_and_archives() -> None:
 def test_configure_logging_creates_log_and_crash_files(tmp_path: Path) -> None:
     logs_dir = tmp_path / "logs"
     pkg_logger = logging.getLogger("lotm_forge")
+    was_fault_enabled = faulthandler.is_enabled()
     crash_stream = _configure_logging(logs_dir, debug=True)
     try:
         assert pkg_logger.level == logging.DEBUG
@@ -46,6 +49,8 @@ def test_configure_logging_creates_log_and_crash_files(tmp_path: Path) -> None:
         if crash_stream is not None:
             faulthandler.disable()
             crash_stream.close()
+            if was_fault_enabled and sys.stderr is not None:
+                faulthandler.enable(file=sys.stderr, all_threads=True)
         for handler in list(pkg_logger.handlers):
             pkg_logger.removeHandler(handler)
             handler.close()
@@ -96,11 +101,32 @@ def test_main_runs_and_cleans_up(
 
     monkeypatch.setattr(main_module, "_launch_gui", fake_launch)
     pkg_logger = logging.getLogger("lotm_forge")
+    initial_fault = faulthandler.is_enabled()
     try:
+        # Restores pre-existing enabled faulthandler state on clean stderr.
+        if not initial_fault and sys.stderr is not None:
+            with contextlib.suppress(OSError, ValueError):
+                faulthandler.enable(file=sys.stderr, all_threads=True)
+        had_fault_before = faulthandler.is_enabled()
         exit_code = main(["mod.big"])
         assert exit_code == 0
         assert launched == [[Path("mod.big")]]
+        assert faulthandler.is_enabled() is had_fault_before
+
+        # Keeps faulthandler disabled when it was disabled before main().
+        faulthandler.disable()
+        assert main([]) == 0
+        assert faulthandler.is_enabled() is False
+
+        # Non-FD stderr stream (e.g., StringIO) does not raise during restore.
+        monkeypatch.setattr("lotm_forge.__main__.faulthandler.is_enabled", lambda: True)
+        monkeypatch.setattr(sys, "stderr", io.StringIO())
+        assert main([]) == 0
     finally:
+        faulthandler.disable()
+        if initial_fault and sys.stderr is not None:
+            with contextlib.suppress(OSError, ValueError):
+                faulthandler.enable(file=sys.stderr, all_threads=True)
         for handler in list(pkg_logger.handlers):
             pkg_logger.removeHandler(handler)
             handler.close()

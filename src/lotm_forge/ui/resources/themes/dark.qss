@@ -126,15 +126,21 @@ QHeaderView::section {
     padding: 4px 8px;
 }
 
-QLineEdit {
+QLineEdit, QComboBox, QSpinBox {
     background-color: #191a1c;
     border: 1px solid #43454a;
     border-radius: 4px;
     padding: 4px 8px;
 }
 
-QLineEdit:focus {
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
     border-color: #3574f0;
+}
+
+QComboBox QAbstractItemView {
+    background-color: #2b2d30;
+    border: 1px solid #43454a;
+    selection-background-color: #2e436e;
 }
 
 QPushButton {
@@ -194,6 +200,21 @@ QProgressBar {
 QProgressBar::chunk {
     background-color: #3574f0;
     border-radius: 2px;
+}
+
+QFrame#taskRowFrame {
+    background-color: #25272b;
+    border: 1px solid #393b40;
+    border-radius: 4px;
+}
+
+QLabel#taskRowTitleLabel {
+    font-weight: 600;
+    color: #dfe1e5;
+}
+
+QLabel#taskRowDetailLabel, QLabel#tasksEmptyLabel {
+    color: #9da0a8;
 }
 
 QLabel#welcomeTitleLabel {

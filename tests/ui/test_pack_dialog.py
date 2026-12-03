@@ -14,11 +14,10 @@ from pathlib import Path
 from typing import ClassVar
 
 import pytest
-from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
 from pytestqt.qtbot import QtBot
 
-import lotm_forge.ui.dialogs.pack_dialog as pack_dialog_module
-import lotm_forge.ui.main_window as main_window_module
+import lotm_forge.ui.controllers.archive_controller as controller_module
 from lotm_forge.core.errors import ArchiveValidationError
 from lotm_forge.core.session import (
     ArchiveEntryInfo,
@@ -33,7 +32,6 @@ from lotm_forge.ui.dialogs.pack_dialog import (
     validate_pack_paths,
 )
 from lotm_forge.ui.main_window import MainWindow
-from lotm_forge.workers.archive_jobs import PackDirectoryResult
 from lotm_forge.workers.job_manager import JobManager
 
 
@@ -230,6 +228,51 @@ def test_pack_dialog_validation_accept_and_request(
     assert dialog.result() == int(QDialog.DialogCode.Accepted)
 
 
+def test_pack_dialog_overwrite_confirmation(
+    monkeypatch: pytest.MonkeyPatch,
+    qtbot: QtBot,
+    tmp_path: Path,
+) -> None:
+    src_dir = tmp_path / "mod_src"
+    src_dir.mkdir()
+    existing_big = tmp_path / "existing.big"
+    existing_big.write_bytes(b"BIG4")
+
+    dialog = PackDirectoryDialog()
+    qtbot.addWidget(dialog)
+    dialog.source_input.setText(str(src_dir))
+    dialog.output_input.setText(str(existing_big))
+
+    prompts: list[tuple[str, str]] = []
+    answers = [QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes]
+
+    def fake_question(
+        _parent: object,
+        title: str,
+        text: str,
+        *_args: object,
+    ) -> QMessageBox.StandardButton:
+        prompts.append((title, text))
+        return answers.pop(0)
+
+    monkeypatch.setattr(
+        "lotm_forge.ui.dialogs.pack_dialog.QMessageBox.question",
+        fake_question,
+    )
+
+    # Declining overwrite keeps the dialog open.
+    dialog.accept()
+    assert dialog.result() == 0
+    assert len(prompts) == 1
+    assert prompts[0][0] == "Overwrite Existing Archive"
+    assert "existing.big" in prompts[0][1]
+
+    # Confirming overwrite accepts the dialog.
+    dialog.accept()
+    assert dialog.result() == int(QDialog.DialogCode.Accepted)
+    assert len(prompts) == 2
+
+
 def test_pack_dialog_browse_and_output_path_suggestion(
     monkeypatch: pytest.MonkeyPatch,
     qtbot: QtBot,
@@ -254,33 +297,36 @@ def test_pack_dialog_browse_and_output_path_suggestion(
 
     # Cancelled source browse leaves inputs unchanged.
     monkeypatch.setattr(
-        pack_dialog_module.QFileDialog,
-        "getExistingDirectory",
+        "lotm_forge.ui.dialogs.pack_dialog.QFileDialog.getExistingDirectory",
         staticmethod(lambda *_args, **_kwargs: ""),
     )
     dialog._on_browse_source()
     assert dialog.source_input.text() == str(initial_src)
     assert dialog.output_input.text() == ""
 
-    # Output browse uses suggested path when source is populated and output is empty.
+    # Output browse uses suggested path and disables duplicate native overwrite prompt.
     save_starts: list[str] = []
+    save_options: list[object] = []
 
     def cancel_save(
         _parent: object,
         _title: str,
         start_path: str,
         _filter: str,
+        *,
+        options: object = None,
     ) -> tuple[str, str]:
         save_starts.append(start_path)
+        save_options.append(options)
         return "", ""
 
     monkeypatch.setattr(
-        pack_dialog_module.QFileDialog,
-        "getSaveFileName",
+        "lotm_forge.ui.dialogs.pack_dialog.QFileDialog.getSaveFileName",
         staticmethod(cancel_save),
     )
     dialog._on_browse_output()
     assert save_starts[-1] == str(out_dir / "initial_mod.big")
+    assert save_options[-1] == QFileDialog.Option.DontConfirmOverwrite
     assert dialog.output_input.text() == ""
 
     # Output browse falls back to initial_output_dir when both fields are empty.
@@ -290,8 +336,7 @@ def test_pack_dialog_browse_and_output_path_suggestion(
 
     # Selecting a source directory suggests an output path in initial_output_dir.
     monkeypatch.setattr(
-        pack_dialog_module.QFileDialog,
-        "getExistingDirectory",
+        "lotm_forge.ui.dialogs.pack_dialog.QFileDialog.getExistingDirectory",
         staticmethod(lambda *_args, **_kwargs: str(src_dir)),
     )
     dialog._on_browse_source()
@@ -306,17 +351,20 @@ def test_pack_dialog_browse_and_output_path_suggestion(
         _title: str,
         start_path: str,
         _filter: str,
+        *,
+        options: object = None,
     ) -> tuple[str, str]:
         save_starts.append(start_path)
+        save_options.append(options)
         return str(custom_out), "BIG Archives (*.big)"
 
     monkeypatch.setattr(
-        pack_dialog_module.QFileDialog,
-        "getSaveFileName",
+        "lotm_forge.ui.dialogs.pack_dialog.QFileDialog.getSaveFileName",
         staticmethod(pick_save),
     )
     dialog._on_browse_output()
     assert save_starts[-1] == str(out_dir / "my_mod.big")
+    assert save_options[-1] == QFileDialog.Option.DontConfirmOverwrite
     assert dialog.output_input.text() == str(custom_out)
 
     # Browsing source again does not overwrite a non-empty output_input.
@@ -416,7 +464,7 @@ def test_main_window_pack_directory_success_and_auto_open(
         def pack_request(self) -> PackRequest | None:
             return self._request
 
-    monkeypatch.setattr(main_window_module, "PackDirectoryDialog", _StubPackDialog)
+    monkeypatch.setattr(controller_module, "PackDirectoryDialog", _StubPackDialog)
 
     try:
         assert window.pack_directory_action.isEnabled() is True
@@ -451,13 +499,13 @@ def test_main_window_pack_directory_success_and_auto_open(
         manager.shutdown()
 
 
-def test_main_window_pack_directory_errors_and_defensive_slots(
+def test_main_window_pack_directory_error_dialog(
     monkeypatch: pytest.MonkeyPatch,
     qtbot: QtBot,
     tmp_path: Path,
 ) -> None:
     _StubPackErrorDialog.shown.clear()
-    monkeypatch.setattr(main_window_module, "QMessageBox", _StubPackErrorDialog)
+    monkeypatch.setattr(controller_module, "QMessageBox", _StubPackErrorDialog)
 
     store = SettingsStore(tmp_path / "settings.json")
     manager = JobManager(max_threads=1)
@@ -489,26 +537,6 @@ def test_main_window_pack_directory_errors_and_defensive_slots(
             ("Pack Directory Failed", "Case collision detected.", "a.ini vs A.INI"),
         ]
         assert "Case collision detected." in window.log_text
-
-        # Defensive direct slot checks: wrong payload, closing window, plain error.
-        window._on_pack_succeeded("unknown-id", "not-a-result")
-        assert window.tab_widget.count() == 0
-
-        window._is_closing = True
-        window._pack_jobs["closing-id"] = True
-        window._on_pack_succeeded(
-            "closing-id",
-            PackDirectoryResult(source_dir=src_dir, output_file=out_file),
-        )
-        assert window.tab_widget.count() == 0
-        window._is_closing = False
-
-        window._on_pack_failed("plain-id", "raw pack failure")
-        assert _StubPackErrorDialog.shown[-1] == (
-            "Pack Directory Failed",
-            "Failed to pack directory.",
-            "raw pack failure",
-        )
         window.close()
     finally:
         manager.shutdown()

@@ -1,6 +1,6 @@
 """
 @file tests/ui/test_main_window.py
-@brief pytest-qt tests for MainWindow shell, tabs, recent files, and drops.
+@brief pytest-qt tests for MainWindow shell, tabs, preferences, and close safety.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods Forge (lotm-forge) project.
@@ -16,28 +16,33 @@ from typing import ClassVar
 
 import pytest
 from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
-from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QKeySequence
+from PySide6.QtWidgets import QDialog, QMessageBox
 from pytestqt.qtbot import QtBot
 
+import lotm_forge.app as app_module
+import lotm_forge.ui.controllers.archive_controller as controller_module
 import lotm_forge.ui.main_window as main_window_module
 from lotm_forge import APP_NAME
-from lotm_forge.core.errors import (
-    ArchiveNotFoundError,
-    ForgeError,
-    SettingsError,
-)
+from lotm_forge.core.errors import ArchiveNotFoundError, SettingsError
 from lotm_forge.core.session import (
     ArchiveEntryInfo,
     PreviewPayload,
     ProgressCallback,
-    ProgressInfo,
 )
 from lotm_forge.core.settings import AppSettings, SettingsStore
 from lotm_forge.core.tree_builder import build_archive_tree
+from lotm_forge.core.write_guard import WritePathGuard
+from lotm_forge.ui.dialogs.preferences_dialog import PreferencesResult
 from lotm_forge.ui.main_window import MainWindow, _extract_big_urls
-from lotm_forge.ui.views.previews import create_default_preview_registry
+from lotm_forge.ui.views.preview_registry import PreviewRegistration, PreviewRegistry
+from lotm_forge.ui.views.previews import (
+    HexPreviewWidget,
+    TextPreviewWidget,
+    create_default_preview_registry,
+)
 from lotm_forge.workers.archive_jobs import OpenArchiveResult
-from lotm_forge.workers.job_manager import BaseJob, JobManager
+from lotm_forge.workers.job_manager import BaseJob, JobCategory, JobManager
 
 
 class _FakeWindowSession:
@@ -98,11 +103,13 @@ class _BlockingSessionJob(BaseJob):
 
     def __init__(
         self,
-        session: _FakeWindowSession,
+        session: _FakeWindowSession | None,
         started: threading.Event,
         release: threading.Event,
+        *,
+        category: JobCategory = JobCategory.USER,
     ) -> None:
-        super().__init__("blocking read", session=session)
+        super().__init__("blocking read", session=session, category=category)
         self._started = started
         self._release = release
 
@@ -120,8 +127,12 @@ class _StubMessageBox:
     class Icon:
         Critical = 3
 
+    StandardButton = QMessageBox.StandardButton
+
     shown_errors: ClassVar[list[tuple[str, str, str]]] = []
     shown_abouts: ClassVar[list[tuple[str, str]]] = []
+    shown_questions: ClassVar[list[tuple[str, str]]] = []
+    question_answers: ClassVar[list[QMessageBox.StandardButton]] = []
 
     def __init__(self, _parent: object = None) -> None:
         self._title = ""
@@ -148,6 +159,18 @@ class _StubMessageBox:
     def about(_parent: object, title: str, text: str) -> None:
         _StubMessageBox.shown_abouts.append((title, text))
 
+    @staticmethod
+    def question(
+        _parent: object,
+        title: str,
+        text: str,
+        *_args: object,
+    ) -> QMessageBox.StandardButton:
+        _StubMessageBox.shown_questions.append((title, text))
+        if _StubMessageBox.question_answers:
+            return _StubMessageBox.question_answers.pop(0)
+        return QMessageBox.StandardButton.Yes
+
 
 def test_extract_big_urls_filters_local_big_files(tmp_path: Path) -> None:
     empty_mime = QMimeData()
@@ -168,25 +191,46 @@ def test_extract_big_urls_filters_local_big_files(tmp_path: Path) -> None:
     assert _extract_big_urls(mime) == [big_a, big_b]
 
 
-def test_main_window_defaults_and_layout_persistence(
+def test_main_window_defaults_shortcuts_tasks_dock_and_layout_persistence(
     monkeypatch: pytest.MonkeyPatch,
     qtbot: QtBot,
     tmp_path: Path,
 ) -> None:
     monkeypatch.setenv("APPDATA", str(tmp_path))
 
-    # Default construction owns its SettingsStore and JobManager.
+    # Default construction owns its SettingsStore, JobManager, and subwidgets.
     default_win = MainWindow()
     qtbot.addWidget(default_win)
     assert default_win.windowTitle() == APP_NAME
     assert default_win.current_tab is None
     assert default_win.tab_widget.count() == 0
+    assert default_win.welcome_view is not None
     assert default_win.log_dock.windowTitle() == "Output Log"
+    assert default_win.tasks_dock.windowTitle() == "Background Tasks"
+    assert default_win.tasks_dock.isHidden() is True
+    assert default_win.status_strip.is_busy is False
+    assert default_win.write_guard is default_win.controller.write_guard
+    assert default_win.controller is not None
     assert default_win.file_menu.title() == "&File"
+    assert default_win.edit_menu.title() == "&Edit"
     assert default_win.recent_files_menu.title() == "Open &Recent"
     assert default_win.main_toolbar.windowTitle() == "Main Toolbar"
     assert default_win.preview_registry is not None
     assert default_win.job_manager is not None
+
+    # Verify standard Windows closing and preferences keyboard shortcuts.
+    assert default_win._close_tab_action.shortcuts() == [
+        QKeySequence("Ctrl+W"),
+        QKeySequence("Ctrl+F4"),
+    ]
+    assert default_win._exit_action.shortcut() == QKeySequence("Ctrl+Q")
+    assert default_win.preferences_action.shortcut() == QKeySequence("Ctrl+,")
+
+    # Toggling TasksDock via the status strip button shows and hides it cleanly.
+    default_win.status_strip.tasks_button.click()
+    assert default_win.tasks_dock.isHidden() is False
+    default_win.status_strip.tasks_button.click()
+    assert default_win.tasks_dock.isHidden() is True
     default_win.close()
 
     # Persisted geometry and dock state are restored on next launch.
@@ -196,12 +240,15 @@ def test_main_window_defaults_and_layout_persistence(
     assert saved.window_state_b64 != ""
 
     custom_registry = create_default_preview_registry(max_text_bytes=128)
+    custom_guard = WritePathGuard()
     restored_win = MainWindow(
         settings_store=store,
         preview_registry=custom_registry,
+        write_guard=custom_guard,
     )
     qtbot.addWidget(restored_win)
     assert restored_win.preview_registry is custom_registry
+    assert restored_win.write_guard is custom_guard
     restored_win.close()
 
     # Invalid base64 strings producing empty QByteArray are ignored safely.
@@ -213,10 +260,226 @@ def test_main_window_defaults_and_layout_persistence(
     fallback_win.close()
 
 
-def test_main_window_open_focus_dedup_and_close_tabs(
+def test_main_window_preferences_live_updates_and_default_theme_applier(
+    monkeypatch: pytest.MonkeyPatch,
     qtbot: QtBot,
     tmp_path: Path,
 ) -> None:
+    store = SettingsStore(tmp_path / "settings.json")
+    applied_themes: list[str] = []
+
+    window = MainWindow(
+        settings_store=store,
+        theme_applier=applied_themes.append,
+    )
+    qtbot.addWidget(window)
+
+    outcomes: list[tuple[int, PreferencesResult]] = [
+        (
+            int(QDialog.DialogCode.Rejected),
+            PreferencesResult("light", 65_536, 1_024, False),
+        ),
+        (
+            int(QDialog.DialogCode.Accepted),
+            PreferencesResult("light", 131_072, 8_192, False),
+        ),
+        (
+            int(QDialog.DialogCode.Accepted),
+            PreferencesResult("light", 131_072, 8_192, True),
+        ),
+    ]
+
+    class _StubPrefsDialog:
+        def __init__(self, _settings: AppSettings, parent: object = None) -> None:
+            self._code, self._result = outcomes.pop(0)
+
+        def exec(self) -> int:
+            return self._code
+
+        def preferences_result(self) -> PreferencesResult:
+            return self._result
+
+    monkeypatch.setattr(main_window_module, "PreferencesDialog", _StubPrefsDialog)
+
+    # Rejected Preferences dialog leaves settings untouched.
+    window.preferences_action.trigger()
+    assert window.settings.theme == "dark"
+    assert applied_themes == []
+
+    # Accepted Preferences updates theme, preview registry caps, and persists.
+    window.preferences_action.trigger()
+    assert window.settings.theme == "light"
+    assert window.settings.preview_max_text_bytes == 131_072
+    assert window.settings.preview_max_hex_bytes == 8_192
+    assert window.settings.confirm_exit_with_active_jobs is False
+    assert applied_themes == ["light"]
+    assert window.preview_registry.resolve(".ini").max_bytes == 131_072
+    assert window.preview_registry.resolve(".w3d").max_bytes == 8_192
+    assert store.load().theme == "light"
+    assert "Updated preferences." in window.log_text
+
+    # Re-accepting with identical theme and limits skips redundant theme apply.
+    window.preferences_action.trigger()
+    assert applied_themes == ["light"]
+    assert window.settings.confirm_exit_with_active_jobs is True
+    window.close()
+
+    # Non-fallback registered hex viewer and default _apply_theme code path.
+    custom_fallback = PreviewRegistration(
+        viewer_id="raw",
+        display_name="Raw Viewer",
+        extensions=frozenset(),
+        max_bytes=512,
+        factory=HexPreviewWidget,
+    )
+    alt_registry = PreviewRegistry(fallback=custom_fallback)
+    alt_registry.register(
+        PreviewRegistration(
+            viewer_id="text",
+            display_name="Text",
+            extensions=frozenset({".ini"}),
+            max_bytes=4096,
+            factory=TextPreviewWidget,
+        ),
+    )
+    alt_registry.register(
+        PreviewRegistration(
+            viewer_id="hex",
+            display_name="Hex",
+            extensions=frozenset({".bin"}),
+            max_bytes=1024,
+            factory=HexPreviewWidget,
+        ),
+    )
+
+    style_calls: list[str] = []
+    title_calls: list[str] = []
+    monkeypatch.setattr(
+        app_module,
+        "apply_application_style",
+        lambda _app, theme: style_calls.append(theme),
+    )
+    monkeypatch.setattr(
+        app_module,
+        "apply_window_title_bar_theme",
+        lambda _win, theme: title_calls.append(theme),
+    )
+
+    default_theme_win = MainWindow(
+        settings_store=SettingsStore(tmp_path / "alt_settings.json"),
+        preview_registry=alt_registry,
+    )
+    qtbot.addWidget(default_theme_win)
+    default_theme_win._apply_theme("dark")
+    assert style_calls == ["dark"]
+    assert title_calls == ["dark"]
+
+    default_theme_win._update_preview_limits(16_384, 2_048)
+    assert alt_registry.resolve(".ini").max_bytes == 16_384
+    assert alt_registry.resolve(".bin").max_bytes == 2_048
+    default_theme_win.close()
+
+
+def test_main_window_close_confirmation_with_active_jobs(
+    monkeypatch: pytest.MonkeyPatch,
+    qtbot: QtBot,
+    tmp_path: Path,
+) -> None:
+    _StubMessageBox.shown_questions.clear()
+    _StubMessageBox.question_answers.clear()
+    monkeypatch.setattr(main_window_module, "QMessageBox", _StubMessageBox)
+
+    store = SettingsStore(tmp_path / "settings.json")
+    manager = JobManager(max_threads=3)
+    window = MainWindow(settings_store=store, job_manager=manager)
+    qtbot.addWidget(window)
+
+    started_1 = threading.Event()
+    release_1 = threading.Event()
+    started_2 = threading.Event()
+    release_2 = threading.Event()
+    bg_started = threading.Event()
+    bg_release = threading.Event()
+
+    try:
+        # 1 active USER job -> singular prompt; declining ignores close.
+        manager.submit(_BlockingSessionJob(None, started_1, release_1))
+        assert started_1.wait(timeout=5.0)
+        _StubMessageBox.question_answers.append(QMessageBox.StandardButton.No)
+
+        assert window.close() is False
+        assert window._is_closing is False
+        assert len(_StubMessageBox.shown_questions) == 1
+        assert (
+            "1 background operation is still running."
+            in (_StubMessageBox.shown_questions[0][1])
+        )
+
+        # 2 active USER jobs -> plural prompt; confirming closes the window.
+        manager.submit(_BlockingSessionJob(None, started_2, release_2))
+        assert started_2.wait(timeout=5.0)
+        _StubMessageBox.question_answers.append(QMessageBox.StandardButton.Yes)
+
+        assert window.close() is True
+        assert window._is_closing is True
+        assert (
+            "2 background operations are still running."
+            in (_StubMessageBox.shown_questions[1][1])
+        )
+
+        release_1.set()
+        release_2.set()
+        qtbot.waitUntil(lambda: not manager.has_active_jobs(), timeout=5_000)
+
+        # BACKGROUND-only job does not trigger exit confirmation prompt.
+        bg_win = MainWindow(settings_store=store, job_manager=manager)
+        qtbot.addWidget(bg_win)
+        manager.submit(
+            _BlockingSessionJob(
+                None,
+                bg_started,
+                bg_release,
+                category=JobCategory.BACKGROUND,
+            ),
+        )
+        assert bg_started.wait(timeout=5.0)
+        prior_prompts = len(_StubMessageBox.shown_questions)
+        assert bg_win.close() is True
+        assert len(_StubMessageBox.shown_questions) == prior_prompts
+        bg_release.set()
+        qtbot.waitUntil(lambda: not manager.has_active_jobs(), timeout=5_000)
+
+        # Disabled confirmation setting skips prompt even with active USER job.
+        no_prompt_store = SettingsStore(tmp_path / "no_prompt.json")
+        no_prompt_store.save(AppSettings(confirm_exit_with_active_jobs=False))
+        no_prompt_win = MainWindow(
+            settings_store=no_prompt_store,
+            job_manager=manager,
+        )
+        qtbot.addWidget(no_prompt_win)
+        s3 = threading.Event()
+        r3 = threading.Event()
+        manager.submit(_BlockingSessionJob(None, s3, r3))
+        assert s3.wait(timeout=5.0)
+        assert no_prompt_win.close() is True
+        assert len(_StubMessageBox.shown_questions) == prior_prompts
+        r3.set()
+        qtbot.waitUntil(lambda: not manager.has_active_jobs(), timeout=5_000)
+    finally:
+        release_1.set()
+        release_2.set()
+        bg_release.set()
+        manager.shutdown()
+
+
+def test_main_window_open_focus_dedup_and_close_tabs(
+    monkeypatch: pytest.MonkeyPatch,
+    qtbot: QtBot,
+    tmp_path: Path,
+) -> None:
+    _StubMessageBox.shown_errors.clear()
+    monkeypatch.setattr(controller_module, "QMessageBox", _StubMessageBox)
+
     store = SettingsStore(tmp_path / "settings.json")
     manager = JobManager(max_threads=2)
     sessions: dict[Path, _FakeWindowSession] = {}
@@ -226,15 +489,26 @@ def test_main_window_open_focus_dedup_and_close_tabs(
         sessions[path] = sess
         return sess
 
+    def fake_pack(
+        _src: str | os.PathLike[str],
+        out: str | os.PathLike[str],
+        *,
+        progress_callback: ProgressCallback | None = None,
+    ) -> Path:
+        return Path(out).resolve()
+
     window = MainWindow(
         settings_store=store,
         job_manager=manager,
         session_factory=make_session,
+        pack_fn=fake_pack,
     )
     qtbot.addWidget(window)
 
     first = tmp_path / "first.big"
     second = tmp_path / "second.big"
+    pack_src = tmp_path / "src"
+    pack_src.mkdir()
 
     try:
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
@@ -245,10 +519,16 @@ def test_main_window_open_focus_dedup_and_close_tabs(
 
         assert window.tab_widget.count() == 1
         assert window.current_tab is not None
+        assert window.write_guard.is_archive_open(first) is True
         assert window.windowTitle() == f"first.big — {APP_NAME}"
         assert str(first) in window.settings.recent_files
         assert window.settings.last_open_dir == str(tmp_path)
         assert "Loaded 'first.big'" in window.log_text
+
+        # Packing over an open archive tab is blocked until the tab closes.
+        assert window.pack_directory(pack_src, first) is None
+        assert _StubMessageBox.shown_errors[-1][0] == "Pack Directory Failed"
+        assert "currently open" in _StubMessageBox.shown_errors[-1][1]
 
         # Forwarded tab status message updates MainWindow status bar.
         window.current_tab.status_message.emit("Copied path: data\\ini\\weapon.ini")
@@ -267,14 +547,19 @@ def test_main_window_open_focus_dedup_and_close_tabs(
         assert window.open_archive(first) is None
         assert window.windowTitle() == f"first.big — {APP_NAME}"
 
-        # Close active tab via slot, verify out-of-range close_tab_at, then close all.
+        # Close active tab via slot, verify guard release, then pack succeeds.
         window._on_close_current_tab()
         assert sessions[first].closed is True
+        assert window.write_guard.is_archive_open(first) is False
         assert window.tab_widget.count() == 1
         assert window.close_tab_at(99) is False
 
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            assert window.pack_directory(pack_src, first) is not None
+
         window.close_all_tabs()
         assert sessions[second].closed is True
+        assert window.write_guard.open_archive_count == 0
         assert window.tab_widget.count() == 0
         assert window.current_tab is None
         assert window.windowTitle() == APP_NAME
@@ -287,9 +572,13 @@ def test_main_window_open_focus_dedup_and_close_tabs(
 
 
 def test_main_window_deferred_close_with_active_job(
+    monkeypatch: pytest.MonkeyPatch,
     qtbot: QtBot,
     tmp_path: Path,
 ) -> None:
+    _StubMessageBox.shown_errors.clear()
+    monkeypatch.setattr(controller_module, "QMessageBox", _StubMessageBox)
+
     store = SettingsStore(tmp_path / "settings.json")
     manager = JobManager(max_threads=2)
     window = MainWindow(
@@ -315,12 +604,30 @@ def test_main_window_deferred_close_with_active_job(
         manager.submit(_BlockingSessionJob(session, started, release))
         assert started.wait(timeout=5.0)
 
-        # Closing tab while worker holds a lease defers session close safely.
-        with qtbot.waitSignal(manager.session_closed, timeout=5_000):
-            assert window.close_tab_at(0) is True
-            assert "after active jobs finish" in window.log_text
+        # Closing tab while worker holds a lease defers session close and retains guard.
+        assert window.close_tab_at(0) is True
+        assert "after active jobs finish" in window.log_text
+        assert window.write_guard.is_archive_open(archive_path) is True
 
-        assert session.closed is True
+        # Pending closing lease remains retained while session is still open.
+        still_open_session = _FakeWindowSession(tmp_path / "still_open.big")
+        extra_lease = window.write_guard.acquire_open_archive(
+            still_open_session.source_path,
+        )
+        window._closing_leases.append((extra_lease, still_open_session))
+        window._release_closed_session_leases()
+        assert window.write_guard.is_archive_open(still_open_session.source_path)
+
+        qtbot.waitUntil(
+            lambda: (
+                session.closed and not window.write_guard.is_archive_open(archive_path)
+            ),
+            timeout=5_000,
+        )
+
+        still_open_session.close()
+        window._release_closed_session_leases()
+        assert window.write_guard.open_archive_count == 0
         window.close()
     finally:
         release.set()
@@ -380,6 +687,7 @@ def test_main_window_errors_about_and_defensive_slots(
 ) -> None:
     _StubMessageBox.shown_errors.clear()
     _StubMessageBox.shown_abouts.clear()
+    monkeypatch.setattr(controller_module, "QMessageBox", _StubMessageBox)
     monkeypatch.setattr(main_window_module, "QMessageBox", _StubMessageBox)
 
     store = SettingsStore(tmp_path / "settings.json")
@@ -410,25 +718,80 @@ def test_main_window_errors_about_and_defensive_slots(
         assert "missing.big" in text
         assert detail == "ENOENT"
 
-        # Direct non-ForgeError failure and error dialog without detail.
-        window._on_open_failed("untracked-id", "plain failure")
-        window._show_error_dialog("No Detail", ForgeError("Simple message"))
-        assert _StubMessageBox.shown_errors[-1] == ("No Detail", "Simple message", "")
-
         # About dialog action.
         window._about_action.trigger()
         assert len(_StubMessageBox.shown_abouts) == 1
         assert APP_NAME in _StubMessageBox.shown_abouts[0][0]
 
-        # Cancelled and finished open-job slot paths.
-        window._open_jobs["cancel-id"] = tmp_path / "c.big"
-        window._on_open_cancelled("cancel-id", "user stopped")
-        assert "Cancelled opening 'c.big'" in window.log_text
-        window._on_open_cancelled("unknown-id", "ignored")
-        window._on_open_finished("unknown-id")
+        # Open Logs Folder action (success, openUrl False warning, mkdir OSError).
+        monkeypatch.setenv("APPDATA", str(tmp_path))
+        opened_urls: list[QUrl] = []
+        open_url_result = True
 
-        # Defensive _on_open_succeeded branches: invalid payload, closing, duplicate.
-        window._on_open_succeeded("bad-id", "not-a-result")
+        def fake_open_url(url: QUrl) -> bool:
+            opened_urls.append(url)
+            return open_url_result
+
+        monkeypatch.setattr(
+            "lotm_forge.ui.main_window.QDesktopServices.openUrl",
+            staticmethod(fake_open_url),
+        )
+        window.open_logs_action.trigger()
+        expected_logs = tmp_path / "lotm-forge" / "logs"
+        assert expected_logs.is_dir()
+        assert opened_urls == [QUrl.fromLocalFile(str(expected_logs))]
+
+        open_url_result = False
+        window.open_logs_action.trigger()
+        assert "Could not open logs folder:" in window.log_text
+
+        def fail_mkdir(
+            _self: Path,
+            mode: int = 0o777,
+            parents: bool = False,
+            exist_ok: bool = False,
+        ) -> None:
+            raise OSError("logs permission denied")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(Path, "mkdir", fail_mkdir)
+            window.open_logs_action.trigger()
+            assert _StubMessageBox.shown_errors[-1][0] == "Open Logs Folder Failed"
+            assert "logs permission denied" in _StubMessageBox.shown_errors[-1][2]
+
+        # Unresolvable paths in open_archive and _on_archive_opened fail safely.
+        def fail_resolve(self: Path, strict: bool = False) -> Path:
+            raise OSError("unresolvable volume")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(Path, "resolve", fail_resolve)
+            assert window.open_archive(tmp_path / "bad.big") is None
+            assert "Unable to resolve path" in _StubMessageBox.shown_errors[-1][1]
+
+            bad_session = _FakeWindowSession(tmp_path / "bad_open.big")
+            bad_result = OpenArchiveResult(
+                session=bad_session,
+                entries=[],
+                tree_root=build_archive_tree([]),
+            )
+            window._on_archive_opened(bad_result)
+            assert bad_session.closed is True
+
+        # Defensive _on_archive_opened branches: invalid, write-blocked, dup, closing.
+        window._on_archive_opened("not-a-result")
+
+        blocked_path = tmp_path / "blocked.big"
+        write_lease = window.write_guard.acquire_write(blocked_path, kind="file")
+        blocked_session = _FakeWindowSession(blocked_path)
+        blocked_result = OpenArchiveResult(
+            session=blocked_session,
+            entries=[],
+            tree_root=build_archive_tree([]),
+        )
+        window._on_archive_opened(blocked_result)
+        assert blocked_session.closed is True
+        assert window.tab_widget.count() == 0
+        window.write_guard.release_write(write_lease)
 
         ok_path = tmp_path / "ok.big"
         ok_session = _FakeWindowSession(ok_path)
@@ -437,7 +800,7 @@ def test_main_window_errors_about_and_defensive_slots(
             entries=ok_session.get_entries(),
             tree_root=build_archive_tree(ok_session.get_entries()),
         )
-        window._on_open_succeeded("manual-id", ok_result)
+        window._on_archive_opened(ok_result)
         assert window.tab_widget.count() == 1
 
         # Duplicate arrival closes the redundant session and keeps existing tab.
@@ -447,7 +810,7 @@ def test_main_window_errors_about_and_defensive_slots(
             entries=[],
             tree_root=build_archive_tree([]),
         )
-        window._on_open_succeeded("dup-id", dup_result)
+        window._on_archive_opened(dup_result)
         assert dup_session.closed is True
         assert window.tab_widget.count() == 1
 
@@ -459,9 +822,17 @@ def test_main_window_errors_about_and_defensive_slots(
             tree_root=build_archive_tree([]),
         )
         window._is_closing = True
-        window._on_open_succeeded("late-id", closing_result)
+        window._on_archive_opened(closing_result)
         assert closing_session.closed is True
+        # Non-Path or closing _on_open_path_requested calls are ignored.
+        window._on_open_path_requested("not-a-path")
+        window._on_open_path_requested(tmp_path / "ignored.big")
         window._is_closing = False
+
+        # Untracked tab key still closes cleanly via close_tab_at.
+        window._tabs_by_key.clear()
+        window._tab_leases.clear()
+        assert window.close_tab_at(0) is True
 
         # Settings save failure logs cleanly as WARNING.
         def fail_save(_settings: AppSettings) -> None:
@@ -475,7 +846,7 @@ def test_main_window_errors_about_and_defensive_slots(
         manager.shutdown()
 
 
-def test_main_window_file_dialog_drag_drop_and_status_strip(
+def test_main_window_file_dialog_welcome_buttons_and_drag_drop(
     monkeypatch: pytest.MonkeyPatch,
     qtbot: QtBot,
     tmp_path: Path,
@@ -494,14 +865,27 @@ def test_main_window_file_dialog_drag_drop_and_status_strip(
     ignored_txt = tmp_path / "readme.txt"
 
     try:
-        # Open Archive file dialog wiring.
+        # WelcomeView Pack Directory button routes to controller pack prompt.
+        pack_prompted: list[bool] = []
+
+        def record_pack_prompt() -> None:
+            pack_prompted.append(True)
+
         monkeypatch.setattr(
-            main_window_module.QFileDialog,
-            "getOpenFileNames",
+            window.controller,
+            "prompt_and_pack_directory",
+            record_pack_prompt,
+        )
+        window.welcome_view.pack_button.click()
+        assert pack_prompted == [True]
+
+        # Open Archive file dialog wiring via WelcomeView Open button.
+        monkeypatch.setattr(
+            "lotm_forge.ui.controllers.archive_controller.QFileDialog.getOpenFileNames",
             staticmethod(lambda *_args, **_kwargs: ([str(dialog_big)], "BIG")),
         )
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
-            window._open_action.trigger()
+            window.welcome_view.open_button.click()
         assert window.tab_widget.count() == 1
 
         # Drag & drop ignores non-.big files.
@@ -551,48 +935,6 @@ def test_main_window_file_dialog_drag_drop_and_status_strip(
             window.dropEvent(good_drop)
         assert good_drop.isAccepted() is True
         assert window.tab_widget.count() == 2
-
-        # Status bar progress strip, started, progress, cancel, and idle reset.
-        window._on_active_count_changed(1)
-        assert not window._job_label.isHidden()
-        assert not window._progress_bar.isHidden()
-        assert not window._cancel_button.isHidden()
-
-        window._on_job_started("j1", "extracting")
-        assert window._job_label.text() == "Working: extracting"
-        assert window._progress_bar.maximum() == 0
-
-        window._on_job_started("j2", "")
-        assert window._job_label.text() == "Working..."
-
-        window._on_job_progress("j1", "not-progress-info")
-        window._on_job_progress(
-            "j1",
-            ProgressInfo("data\\a.ini", 50, 100, 50, 100),
-        )
-        assert window._progress_bar.maximum() == 100
-        assert window._progress_bar.value() == 50
-        assert window._job_label.text() == "data\\a.ini"
-
-        window._on_job_progress(
-            "j1",
-            ProgressInfo("", 0, 0, 0, 0),
-        )
-        assert window._progress_bar.maximum() == 0
-
-        window._on_job_cancelled("j1", "Cancelled by user.")
-        assert "Cancelled by user." in window.log_text
-
-        # Cancel button with 0 active jobs is quiet; with active jobs logs warning.
-        window._on_cancel_active_jobs()
-        monkeypatch.setattr(manager, "cancel_all", lambda: 2)
-        window._on_cancel_active_jobs()
-        assert "Cancellation requested for 2 active operation(s)." in window.log_text
-
-        window._on_active_count_changed(0)
-        assert window._job_label.isHidden()
-        assert window._progress_bar.isHidden()
-        assert window._cancel_button.isHidden()
         window.close()
     finally:
         manager.shutdown()

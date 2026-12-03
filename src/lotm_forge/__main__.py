@@ -10,6 +10,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import argparse
+import contextlib
 import faulthandler
 import logging
 import sys
@@ -119,6 +120,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_arg_parser()
     args = parser.parse_args(argv)
 
+    was_fault_enabled = faulthandler.is_enabled()
     crash_stream = _configure_logging(get_logs_dir(), debug=args.debug)
     try:
         return _launch_gui(args.archives)
@@ -126,6 +128,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if crash_stream is not None:
             faulthandler.disable()
             crash_stream.close()
+            if was_fault_enabled and sys.stderr is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    faulthandler.enable(file=sys.stderr, all_threads=True)
 
 
 if __name__ == "__main__":  # pragma: no cover

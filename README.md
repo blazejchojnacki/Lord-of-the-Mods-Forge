@@ -14,34 +14,58 @@ Desktop modding workbench for EA *The Battle for Middle-earth* games, built with
 
 ### v0.1.0 Scope (BIG Archive Workbench)
 
-- **Archive Explorer:** Open and browse EA BIG4 (`.big`) archives through a sorted virtual directory tree with aggregated folder sizes and live recursive search.
-- **Zero-Disk Preview:** Inspect text and binary entries directly from archive streams with configurable memory caps.
-- **Safe Extraction:** Extract single files, virtual subdirectories, or entire archives on background worker threads with progress reporting, cooperative cancellation, and `lotm` security guards (Zip-Slip, ADS, symlink, and Zip-Bomb protection).
-- **Directory Packing:** Pack mod workspaces into SAGE-compliant `.big` archives with deterministic ASCII index ordering.
+- **Archive Explorer:** Open and browse EA BIG4 (`.big`) archives in multi-tab workspaces through a sorted virtual directory tree with aggregated folder sizes, drag-and-drop support, Recent Files history, and live recursive substring/glob search.
+- **Zero-Disk Preview:** Inspect text (`.ini`, `.inc`, `.str`, `.wnd`, etc.) and binary assets directly from archive streams with configurable, memory-bounded preview caps and an extension-based preview registry.
+- **Safe Extraction:** Extract single files, virtual subdirectories, or entire archives on background worker threads with throttled progress reporting, cooperative cancellation, overlapping write protection (`WritePathGuard`), and `lotm` security guards (Zip-Slip, ADS, symlink, and Zip-Bomb protection). Single-entry extraction commits atomically; full and folder extractions stop cooperatively between chunks and may leave partially extracted files on disk until `lotm` adds transactional `safe_mode` rollback.
+- **Directory Packing:** Pack mod workspaces into SAGE-compliant `.big` archives with inline path validation, existing-archive overwrite confirmation, open-archive overwrite protection, deterministic ASCII index ordering, and automatic post-pack opening.
+- **Background Tasks & Preferences:** Monitor concurrent user operations from the compact status strip or the expandable **Background Tasks** dock (`View -> Background Tasks`) with per-job progress bars and cancellation, and configure live dark/light theming, preview memory caps, and active-job exit confirmation via **Edit -> Preferences...** (`Ctrl+,`).
 
 ### Planned Modular Extensions
 
-- **Overlay & Load-Order Inspector:** Resolve effective virtual file trees across stacked `.big` archives via `lotm.big.BigOverlay`.
-- **Archive Diff & Delta Patching:** Compare archives visually and export standalone patch `.big` files via `lotm.big.BigDiff`.
-- **INI / STR AST Workbench:** Pluggable semantic inspection, formatting, and mutation backed by `lotm.ini`.
-- **Asset Viewers:** Extension-registered previews for `.dds`, `.map`, and `.w3d` assets.
+See [ROADMAP.md](docs/ROADMAP.md) for the full versioned specification:
+
+- **v0.2.0 — Multi-Archive Workflows:** Load-order `BigOverlay` workspaces and visual `BigDiff` delta patch generation.
+- **v0.3.0 — Structured INI / INC / STR Workbench:** Selectable, collapsible, schema-validated draggable AST block editing, formatting, Undo/Redo/Revert, and zero-copy archive patching via `lotm.ini` and `lotm.pipeline`.
+- **v0.4.0 — Workspace Intelligence & Diagnostics:** Cross-file `#include`/`#define` exploration, construct and `.str` reference tracing, and SAGE diagnostics via `lotm.workspace`.
+- **v0.5.0 — SAGE Lua Workbench:** Standalone `.lua` and embedded `BeginScript ... EndScript` validation and formatting via upcoming `lotm.lua`.
+- **v0.6.0+ — Binary Asset Viewers:** Extension-registered previews for `.dds`/`.tga`, `.map`, and `.w3d` assets.
 
 ## Architecture
 
 The application is structured into three decoupled layers:
 
-- `src/lotm_forge/core/`: Pure-Python domain layer (zero Qt imports) wrapping `lotm.big`, virtual tree construction, typed error translation, and atomic `%APPDATA%\lotm-forge` JSON settings.
-- `src/lotm_forge/workers/`: Qt concurrency boundary (`QThreadPool`) managing lock-free `lotm` archive session lifetimes, cooperative cancellation, and throttled progress signals.
-- `src/lotm_forge/ui/`: Modular Qt Widgets shell with dockable panels, virtualized tree models, and an extension-based preview registry.
+- `src/lotm_forge/core/`: Pure-Python domain layer (zero Qt imports) wrapping `lotm.big`, unified OS/virtual path helpers (`paths.py`), virtual tree construction, concurrent write-conflict protection (`WritePathGuard`), typed error translation, and bounded atomic `%APPDATA%\lotm-forge` JSON settings.
+- `src/lotm_forge/workers/`: Qt concurrency boundary (`QThreadPool`) managing lock-free `lotm` archive session leases, deferred safe closing, `JobCategory` (`USER` vs. `BACKGROUND`) routing, cooperative cancellation, and throttled progress signals.
+- `src/lotm_forge/ui/`: Modular Qt Widgets shell separated into `models/` (virtualized tree and recursive filter/sort proxy), `views/` (archive tabs and pluggable preview registry), `dialogs/` (`PackDirectoryDialog`, `PreferencesDialog`), `widgets/` (`OutputLogDock`, `TasksDock`, `JobStatusStrip`, `WelcomeView`), and `controllers/` (`ArchiveController`).
 
-## Requirements
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl+O` | Open `.big` archive(s) |
+| `Ctrl+,` | Open Preferences dialog |
+| `Ctrl+E` | Extract selected file or virtual folder |
+| `Ctrl+Shift+E` | Extract entire active archive |
+| `Ctrl+P` | Pack directory into `.big` archive |
+| `Ctrl+W` / `Ctrl+F4` | Close active archive tab |
+| `Ctrl+Q` | Exit application |
+
+## Download and Run (Windows Standalone)
+
+For end users on Windows 10 / 11 (x64) without a Python environment:
+
+1. Download `lotm-forge-<version>-win64.zip` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/releases).
+2. Extract the `.zip` archive to any writable folder.
+3. Launch `lotm-forge.exe` (or drop `.big` files onto the window / pass archive paths on the command line).
+
+## Requirements (From Source)
 
 - Windows 10 / 11 (x64)
 - Python 3.12+
 - `lord-of-the-mods >= 0.6.0` (installed from PyPI)
-- `PySide6-Essentials >= 6.8.0`
+- `PySide6-Essentials >= 6.10.0`
 
-## Installation and Development
+## Development Installation
 
 Clone the repository:
 
@@ -79,27 +103,72 @@ python -m lotm_forge
 
 ## Quality Checks and Testing
 
-Run Ruff lint checks:
+Run Ruff lint checks across source, tests, and packaging scripts:
 
 ```powershell
-ruff check src tests
+ruff check src tests packaging
 ```
 
-Run strict mypy type checking against the PyPI `lord-of-the-mods` stubs:
+Verify Ruff formatting:
+
+```powershell
+ruff format --check src tests packaging
+```
+
+Run strict mypy type checking on the package:
 
 ```powershell
 mypy
 ```
 
-Run the test suite and doctests with branch coverage:
+Run strict mypy type checking on packaging scripts:
 
 ```powershell
-pytest --doctest-modules src/lotm_forge tests --cov=lotm_forge --cov-report=term-missing
+mypy packaging
 ```
+
+Run strict mypy type checking on the test suite:
+
+```powershell
+mypy tests
+```
+
+Run the test suite and doctests with branch coverage (enforces the 95% coverage floor):
+
+```powershell
+$env:QT_QPA_PLATFORM="offscreen"; $env:PYTHONFAULTHANDLER="1"; pytest --doctest-modules src/lotm_forge tests --cov=lotm_forge --cov-report=term-missing
+```
+
+## Building a Standalone Windows Executable
+
+Install the optional Nuitka build dependency (requires Visual Studio / MSVC Build Tools on Windows):
+
+```powershell
+pip install -e ".[build]"
+```
+
+Preview the resolved Nuitka command without compiling:
+
+```powershell
+python packaging/build_nuitka.py --dry-run
+```
+
+Build a clean standalone Windows distribution and portable `.zip` archive under `dist/`:
+
+```powershell
+python packaging/build_nuitka.py --clean --zip
+```
+
+## Documentation & Changelog
+
+- [Roadmap](docs/ROADMAP.md) — planned v0.2.0+ feature tracks and architectural boundaries.
+- [Changelog](docs/CHANGELOG.md) — release history.
+- [Security Policy](SECURITY.md) — vulnerability reporting and archive safety model.
+- [Third-Party Notices](THIRD_PARTY_NOTICES.md) — licenses for redistributed runtime components.
 
 ## License
 
-This project is licensed under the GNU General Public License v3.0 or later (`GPL-3.0-or-later`). See the `LICENSE` file for the full license text.
+This project is licensed under the GNU General Public License v3.0 or later (`GPL-3.0-or-later`). See the [`LICENSE`](LICENSE) file for the full license text.
 
 ## Acknowledgments
 

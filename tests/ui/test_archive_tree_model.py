@@ -10,8 +10,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import QModelIndex, QObject, Qt
-from PySide6.QtGui import QStandardItem, QStandardItemModel
+from PySide6.QtCore import QAbstractItemModel, QModelIndex, QObject, Qt
+from PySide6.QtGui import QIcon, QStandardItem, QStandardItemModel
+from PySide6.QtWidgets import QApplication
 from pytestqt.modeltest import ModelTester
 
 from lotm_forge.core.session import ArchiveEntryInfo
@@ -103,22 +104,27 @@ def test_format_node_type_variants() -> None:
     assert format_node_type(plain_file) == "File"
 
 
+def _check_model(qtmodeltester: ModelTester, model: QAbstractItemModel) -> None:
+    """Run Qt's C++ ModelTester on `model`."""
+    qtmodeltester.check(model)  # type: ignore[no-untyped-call]
+
+
 def test_archive_tree_model_passes_qt_model_tester(
     qtmodeltester: ModelTester,
 ) -> None:
     empty_model = ArchiveTreeModel()
-    qtmodeltester.check(empty_model)
+    _check_model(qtmodeltester, empty_model)
 
     populated_model = ArchiveTreeModel(_sample_tree())
-    qtmodeltester.check(populated_model)
+    _check_model(qtmodeltester, populated_model)
 
     populated_model.set_root(_sample_tree())
-    qtmodeltester.check(populated_model)
+    _check_model(qtmodeltester, populated_model)
 
     populated_model.clear()
     assert populated_model.rowCount() == 0
     assert populated_model.hasChildren() is False
-    qtmodeltester.check(populated_model)
+    _check_model(qtmodeltester, populated_model)
 
 
 def test_archive_tree_model_data_roles_headers_and_navigation() -> None:
@@ -212,7 +218,25 @@ def test_archive_tree_model_data_roles_headers_and_navigation() -> None:
     assert model.data(model.index(0, ArchiveColumn.SIZE), ArchiveDataRole.SORT) == 7_056
     assert model.data(model.index(0, ArchiveColumn.TYPE), ArchiveDataRole.SORT) == ""
     assert model.data(model.index(0, ArchiveColumn.OFFSET), ArchiveDataRole.SORT) == -1
-    assert model.data(data_idx, Qt.ItemDataRole.DecorationRole) is None
+    dir_icon = model.data(data_idx, Qt.ItemDataRole.DecorationRole)
+    assert isinstance(dir_icon, QIcon)
+    assert (
+        model.data(
+            model.index(0, ArchiveColumn.SIZE),
+            Qt.ItemDataRole.DecorationRole,
+        )
+        is None
+    )
+    # Subsequent lookups reuse the cached style icons.
+    dir_icon_2 = model.data(data_idx, Qt.ItemDataRole.DecorationRole)
+    assert isinstance(dir_icon_2, QIcon)
+    assert dir_icon_2.cacheKey() == dir_icon.cacheKey()
+    file_idx = model.index(1, ArchiveColumn.NAME)
+    file_icon = model.data(file_idx, Qt.ItemDataRole.DecorationRole)
+    assert isinstance(file_icon, QIcon)
+    file_icon_2 = model.data(file_idx, Qt.ItemDataRole.DecorationRole)
+    assert isinstance(file_icon_2, QIcon)
+    assert file_icon_2.cacheKey() == file_icon.cacheKey()
 
     # Nested folder with 1 file ("data\\solo") checks singular tooltip wording.
     solo_idx = model.index(2, ArchiveColumn.NAME, data_idx)
@@ -276,11 +300,22 @@ def test_archive_tree_model_defensive_edge_cases(
     assert model.index(-1, 0) == QModelIndex()
     assert model.index(5, 0) == QModelIndex()
 
-    bad_index = model.createIndex(0, 0, object())
+    # Bind sentinel to a local variable because createIndex stores a raw pointer.
+    sentinel = object()
+    bad_index = model.createIndex(0, 0, sentinel)
     assert model.node_from_index(bad_index) is None
     assert model.data(bad_index, Qt.ItemDataRole.DisplayRole) is None
     assert model.parent(bad_index) == QModelIndex()
     assert model._node_or_root(bad_index) is root
+
+    with monkeypatch.context() as mp:
+        mp.setattr(QApplication, "instance", staticmethod(lambda: None))
+        assert (
+            model.data(
+                model.index(0, ArchiveColumn.NAME), Qt.ItemDataRole.DecorationRole
+            )
+            is None
+        )
 
     monkeypatch.setattr(model, "hasIndex", lambda _r, _c, _p=None: True)
     assert model.index(99, 0) == QModelIndex()
@@ -292,7 +327,7 @@ def test_filter_proxy_substring_and_glob_queries(
     source = ArchiveTreeModel(_sample_tree())
     proxy = ArchiveFilterProxyModel()
     proxy.setSourceModel(source)
-    qtmodeltester.check(proxy)
+    _check_model(qtmodeltester, proxy)
 
     assert proxy.search_query == ""
     assert _visible_child_names(proxy) == ["data", "notes.txt", "README"]
@@ -336,7 +371,7 @@ def test_filter_proxy_substring_and_glob_queries(
     proxy.set_search_query("   ")
     assert proxy.search_query == ""
     assert _visible_child_names(proxy) == ["data", "notes.txt", "README"]
-    qtmodeltester.check(proxy)
+    _check_model(qtmodeltester, proxy)
 
 
 def test_filter_proxy_sorting_pins_directories_above_files() -> None:

@@ -36,7 +36,7 @@ from lotm_forge.workers.archive_jobs import (
     ReadPreviewJob,
     ReadPreviewResult,
 )
-from lotm_forge.workers.job_manager import JobManager
+from lotm_forge.workers.job_manager import JobCategory, JobManager
 
 
 class _FakeExtractableSession:
@@ -127,6 +127,7 @@ def test_archive_jobs_execute_synchronously(tmp_path: Path) -> None:
     session = _FakeExtractableSession(archive_path)
 
     open_job = OpenArchiveJob(archive_path, session_factory=lambda _p: session)
+    assert open_job.category == JobCategory.USER
     open_result = open_job.execute()
     assert open_result.session is session
     assert open_result.tree_root.file_count == 2
@@ -146,6 +147,7 @@ def test_archive_jobs_execute_synchronously(tmp_path: Path) -> None:
     assert failing_session.closed is True
 
     preview_job = ReadPreviewJob(session, "readme.txt", max_bytes=64)
+    assert preview_job.category == JobCategory.BACKGROUND
     preview_result = preview_job.execute()
     assert preview_result.entry_name == "readme.txt"
     assert preview_result.payload.data == b"Weapon Sword"
@@ -157,6 +159,7 @@ def test_archive_jobs_execute_synchronously(tmp_path: Path) -> None:
         filter_pattern="data\\*",
         progress_interval_sec=0.0,
     )
+    assert extract_job.category == JobCategory.USER
     extract_result = extract_job.execute()
     assert extract_result.output_dir == extract_dir
     assert extract_result.filter_pattern == "data\\*"
@@ -168,6 +171,7 @@ def test_archive_jobs_execute_synchronously(tmp_path: Path) -> None:
         dest_file,
         progress_interval_sec=0.0,
     )
+    assert entry_job.category == JobCategory.USER
     entry_result = entry_job.execute()
     assert entry_result.bytes_written == 128
     assert entry_result.destination_file == dest_file
@@ -180,6 +184,7 @@ def test_archive_jobs_execute_synchronously(tmp_path: Path) -> None:
         pack_fn=lambda _s, out, *, progress_callback=None: Path(out).resolve(),
         progress_interval_sec=0.0,
     )
+    assert pack_job.category == JobCategory.USER
     pack_result = pack_job.execute()
     assert pack_result.source_dir == src_dir
     assert pack_result.output_file == out_big.resolve()

@@ -11,12 +11,12 @@ from __future__ import annotations
 
 import pytest
 
+from lotm_forge.core.paths import normalize_virtual_path
 from lotm_forge.core.session import ArchiveEntryInfo
 from lotm_forge.core.tree_builder import (
     TreeNode,
     build_archive_tree,
     iter_node_files,
-    normalize_virtual_path,
 )
 
 

@@ -50,14 +50,22 @@ The application is structured into three decoupled layers:
 | `Ctrl+W` / `Ctrl+F4` | Close active archive tab |
 | `Ctrl+Q` | Exit application |
 
-## Requirements
+## Download and Run (Windows Standalone)
+
+For end users on Windows 10 / 11 (x64) without a Python environment:
+
+1. Download `lotm-forge-<version>-win64.zip` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/releases).
+2. Extract the `.zip` archive to any writable folder.
+3. Launch `lotm-forge.exe` (or drop `.big` files onto the window / pass archive paths on the command line).
+
+## Requirements (From Source)
 
 - Windows 10 / 11 (x64)
 - Python 3.12+
 - `lord-of-the-mods >= 0.6.0` (installed from PyPI)
 - `PySide6-Essentials >= 6.10.0`
 
-## Installation and Development
+## Development Installation
 
 Clone the repository:
 
@@ -119,10 +127,16 @@ Run strict mypy type checking on packaging scripts:
 mypy packaging
 ```
 
+Run strict mypy type checking on the test suite:
+
+```powershell
+mypy tests
+```
+
 Run the test suite and doctests with branch coverage (enforces the 95% coverage floor):
 
 ```powershell
-pytest --doctest-modules src/lotm_forge tests --cov=lotm_forge --cov-report=term-missing
+$env:QT_QPA_PLATFORM="offscreen"; $env:PYTHONFAULTHANDLER="1"; pytest --doctest-modules src/lotm_forge tests --cov=lotm_forge --cov-report=term-missing
 ```
 
 ## Building a Standalone Windows Executable
@@ -149,10 +163,12 @@ python packaging/build_nuitka.py --clean --zip
 
 - [Roadmap](docs/ROADMAP.md) — planned v0.2.0+ feature tracks and architectural boundaries.
 - [Changelog](docs/CHANGELOG.md) — release history.
+- [Security Policy](SECURITY.md) — vulnerability reporting and archive safety model.
+- [Third-Party Notices](THIRD_PARTY_NOTICES.md) — licenses for redistributed runtime components.
 
 ## License
 
-This project is licensed under the GNU General Public License v3.0 or later (`GPL-3.0-or-later`). See the `LICENSE` file for the full license text.
+This project is licensed under the GNU General Public License v3.0 or later (`GPL-3.0-or-later`). See the [`LICENSE`](LICENSE) file for the full license text.
 
 ## Acknowledgments
 

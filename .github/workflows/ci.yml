@@ -44,10 +44,11 @@ jobs:
           cache: "pip"
           cache-dependency-path: pyproject.toml
 
-      - name: Install package and dev dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev]"
+      - name: Upgrade pip
+        run: python -m pip install --upgrade pip
+
+      - name: Install package, dev, and build dependencies
+        run: python -m pip install -e ".[dev,build]"
 
       - name: Run Ruff lint checks
         run: ruff check src tests packaging
@@ -55,10 +56,17 @@ jobs:
       - name: Verify Ruff code formatting
         run: ruff format --check src tests packaging
 
-      - name: Run strict mypy type checking
-        run: |
-          mypy
-          mypy packaging
+      - name: Run strict mypy on package
+        run: mypy
+
+      - name: Run strict mypy on packaging
+        run: mypy packaging
+
+      - name: Run strict mypy on tests
+        run: mypy tests
+
+      - name: Run Nuitka packaging preflight
+        run: python packaging/build_nuitka.py --dry-run --zip
 
       - name: Run pytest and doctests (headless Qt)
         env:

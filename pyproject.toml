@@ -29,13 +29,14 @@ keywords = [
     "lotm",
 ]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
     "Environment :: Win32 (MS Windows)",
     "Intended Audience :: Developers",
     "Intended Audience :: End Users/Desktop",
     "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Games/Entertainment",
     "Topic :: System :: Archiving",
     "Typing :: Typed",
@@ -49,6 +50,7 @@ dependencies = [
 Homepage = "https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge"
 Repository = "https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge"
 Issues = "https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/issues"
+Changelog = "https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/blob/main/docs/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = [
@@ -69,7 +71,7 @@ lotm-forge = "lotm_forge.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-lotm_forge = ["ui/resources/themes/*.qss", "ui/resources/icons/*.ico"]
+lotm_forge = ["py.typed", "ui/resources/themes/*.qss", "ui/resources/icons/*.ico"]
 
 [tool.ruff]
 target-version = "py312"
@@ -85,6 +87,10 @@ strict = true
 mypy_path = "src"
 packages = ["lotm_forge"]
 warn_unreachable = true
+
+[[tool.mypy.overrides]]
+module = ["tests.*"]
+warn_unreachable = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

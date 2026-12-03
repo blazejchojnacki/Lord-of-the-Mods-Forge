@@ -38,7 +38,9 @@ DEFAULT_COMPANY_NAME = "Błażej Chojnacki"
 DEFAULT_FILE_DESCRIPTION = (
     "Desktop modding workbench for EA Battle for Middle-earth BIG4 archives"
 )
-DEFAULT_COPYRIGHT = "Copyright (c) 2026 Błażej Chojnacki. Licensed under GPL-3.0."
+DEFAULT_COPYRIGHT = (
+    "Copyright (c) 2026 Błażej Chojnacki. Licensed under GPL-3.0-or-later."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,8 +243,8 @@ def build_nuitka_command(config: BuildConfig) -> list[str]:
 
 
 def _stage_dist_docs(dist_dir: Path, repo_root: Path) -> None:
-    """Copy GPLv3 license and README alongside the standalone executable."""
-    for filename in ("LICENSE", "README.md"):
+    """Copy GPLv3 license, notices, and README alongside the standalone executable."""
+    for filename in ("LICENSE", "README.md", "THIRD_PARTY_NOTICES.md"):
         source = repo_root / filename
         if source.is_file():
             shutil.copy2(source, dist_dir / filename)

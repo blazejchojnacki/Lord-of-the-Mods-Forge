@@ -39,30 +39,46 @@ jobs:
           cache: "pip"
           cache-dependency-path: pyproject.toml
 
+      - name: Upgrade pip
+        run: python -m pip install --upgrade pip
+
       - name: Install package, dev, and build dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,build]"
+        run: python -m pip install -e ".[dev,build]"
 
       - name: Verify release tag matches package version
         if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG_NAME: ${{ github.ref_name }}
         run: |
-          $tagVersion = "${{ github.ref_name }}".TrimStart("v")
+          $tagVersion = $env:TAG_NAME.TrimStart("v")
           $pkgVersion = (python -c "import lotm_forge; print(lotm_forge.__version__)").Trim()
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to read package version."
+          }
           if ($tagVersion -ne $pkgVersion) {
             throw "Tag version '$tagVersion' does not match package version '$pkgVersion'."
           }
 
-      - name: Run lint, formatting, typing, and test gates
+      - name: Run Ruff lint checks
+        run: ruff check src tests packaging
+
+      - name: Verify Ruff code formatting
+        run: ruff format --check src tests packaging
+
+      - name: Run strict mypy on package
+        run: mypy
+
+      - name: Run strict mypy on packaging
+        run: mypy packaging
+
+      - name: Run strict mypy on tests
+        run: mypy tests
+
+      - name: Run pytest and doctests (headless Qt)
         env:
           QT_QPA_PLATFORM: offscreen
           PYTHONFAULTHANDLER: "1"
-        run: |
-          ruff check src tests packaging
-          ruff format --check src tests packaging
-          mypy
-          mypy packaging
-          pytest --doctest-modules src/lotm_forge tests --cov=lotm_forge --cov-report=term-missing
+        run: pytest --doctest-modules src/lotm_forge tests --cov=lotm_forge --cov-report=term-missing
 
       - name: Build standalone Windows bundle with Nuitka
         run: python packaging/build_nuitka.py --clean --remove-build --zip
@@ -95,8 +111,9 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
         run: |
           $zip = (Get-ChildItem -Path "dist" -Filter "lotm-forge-*-win64.zip")[0].FullName
-          gh release create "${{ github.ref_name }}" "$zip" "dist/SHA256SUMS.txt" `
-            --title "Lord of the Mods Forge ${{ github.ref_name }}" `
+          gh release create $env:TAG_NAME "$zip" "dist/SHA256SUMS.txt" `
+            --title "Lord of the Mods Forge $env:TAG_NAME" `
             --generate-notes

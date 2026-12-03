@@ -20,7 +20,7 @@ import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TextIO
 
 from lotm_forge import APP_NAME, APP_SHORT_NAME, __version__
 
@@ -332,12 +332,25 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _print_safe(text: str, *, stream: TextIO | None = None) -> None:
+    """Print a line safely even when the Windows console uses a legacy codepage."""
+    target = sys.stdout if stream is None else stream
+    try:
+        print(text, file=target)
+    except UnicodeEncodeError:
+        encoding = getattr(target, "encoding", None) or "ascii"
+        sanitized = text.encode(encoding, errors="backslashreplace").decode(encoding)
+        print(sanitized, file=target)
+
+
 def _resolve_build_env() -> dict[str, str]:
-    """Ensure `src/` is visible on PYTHONPATH for the Nuitka subprocess."""
+    """Ensure `src/` is visible on PYTHONPATH and UTF-8 I/O is enabled."""
     env = os.environ.copy()
     src_dir = str(REPO_ROOT / "src")
     existing = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing}" if existing else src_dir
+    env.setdefault("PYTHONUTF8", "1")
+    env.setdefault("PYTHONIOENCODING", "utf-8")
     return env
 
 
@@ -358,17 +371,17 @@ def run_build(config: BuildConfig) -> int:
     errors = verify_environment(config)
     if errors:
         for err in errors:
-            print(f"[ERROR] {err}", file=sys.stderr)
+            _print_safe(f"[ERROR] {err}", stream=sys.stderr)
         return 1
 
     cmd = build_nuitka_command(config)
-    print("Nuitka command:")
-    print(subprocess.list2cmdline(cmd))
+    _print_safe("Nuitka command:")
+    _print_safe(subprocess.list2cmdline(cmd))
     if config.dry_run:
         return 0
 
     if config.clean and config.output_dir.exists():
-        print(f"Cleaning output directory: {config.output_dir}")
+        _print_safe(f"Cleaning output directory: {config.output_dir}")
         shutil.rmtree(config.output_dir)
 
     config.output_dir.mkdir(parents=True, exist_ok=True)
@@ -387,16 +400,16 @@ def run_build(config: BuildConfig) -> int:
         if dist_dir.is_dir():
             _stage_dist_docs(dist_dir, REPO_ROOT)
         if exe_path.is_file():
-            print(f"Built standalone executable: {exe_path}")
+            _print_safe(f"Built standalone executable: {exe_path}")
         if config.create_zip and dist_dir.is_dir():
             archive_root = f"{APP_SHORT_NAME}-{__version__}-win64"
             zip_path = config.output_dir.parent / f"{archive_root}.zip"
             _create_release_zip(dist_dir, zip_path, archive_root)
-            print(f"Created release archive: {zip_path}")
+            _print_safe(f"Created release archive: {zip_path}")
     else:
         exe_path = config.output_dir / config.output_filename
         if exe_path.is_file():
-            print(f"Built onefile executable: {exe_path}")
+            _print_safe(f"Built onefile executable: {exe_path}")
 
     return 0
 

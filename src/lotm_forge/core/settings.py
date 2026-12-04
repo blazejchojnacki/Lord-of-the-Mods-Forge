@@ -88,6 +88,12 @@ class AppSettings:
         Last source directory chosen in Pack Directory.
     last_pack_output_dir : str
         Last output directory chosen for packed ``.big`` archives.
+    last_overlay_dir : str
+        Last directory chosen when opening a `BigOverlay` workspace.
+    last_diff_dir : str
+        Last directory chosen when picking archives for `BigDiff` comparison.
+    last_patch_output_dir : str
+        Last output directory chosen when exporting a delta patch ``.big``.
     theme : str
         UI theme identifier (``"dark"`` or ``"light"``).
     window_geometry_b64 : str
@@ -100,6 +106,9 @@ class AppSettings:
         Maximum byte slice loaded into memory for binary hex previews.
     confirm_exit_with_active_jobs : bool
         Prompt for confirmation before exiting while user operations are running.
+    safe_extraction : bool
+        Use transactional safe mode (staging + rollback on error/cancel) for
+        directory extractions.
     """
 
     recent_files: list[str] = field(default_factory=list)
@@ -107,12 +116,16 @@ class AppSettings:
     last_extract_dir: str = ""
     last_pack_source_dir: str = ""
     last_pack_output_dir: str = ""
+    last_overlay_dir: str = ""
+    last_diff_dir: str = ""
+    last_patch_output_dir: str = ""
     theme: str = "dark"
     window_geometry_b64: str = ""
     window_state_b64: str = ""
     preview_max_text_bytes: int = DEFAULT_PREVIEW_MAX_TEXT_BYTES
     preview_max_hex_bytes: int = DEFAULT_PREVIEW_MAX_HEX_BYTES
     confirm_exit_with_active_jobs: bool = True
+    safe_extraction: bool = True
 
     def add_recent_file(self, file_path: str | os.PathLike[str]) -> None:
         """
@@ -255,6 +268,9 @@ class SettingsStore:
             last_extract_dir=_coerce_str(payload, "last_extract_dir", ""),
             last_pack_source_dir=_coerce_str(payload, "last_pack_source_dir", ""),
             last_pack_output_dir=_coerce_str(payload, "last_pack_output_dir", ""),
+            last_overlay_dir=_coerce_str(payload, "last_overlay_dir", ""),
+            last_diff_dir=_coerce_str(payload, "last_diff_dir", ""),
+            last_patch_output_dir=_coerce_str(payload, "last_patch_output_dir", ""),
             theme=theme,
             window_geometry_b64=_coerce_str(payload, "window_geometry_b64", ""),
             window_state_b64=_coerce_str(payload, "window_state_b64", ""),
@@ -275,6 +291,11 @@ class SettingsStore:
             confirm_exit_with_active_jobs=_coerce_bool(
                 payload,
                 "confirm_exit_with_active_jobs",
+                True,
+            ),
+            safe_extraction=_coerce_bool(
+                payload,
+                "safe_extraction",
                 True,
             ),
         )

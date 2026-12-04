@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import threading
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -218,6 +219,87 @@ class WritePathGuard:
         """
         with self._lock:
             return self._open_archives.pop(lease_id, None) is not None
+
+    def acquire_open_archives(
+        self,
+        archive_paths: Iterable[str | os.PathLike[str]],
+    ) -> tuple[str, ...]:
+        """
+        Atomically register open-archive leases for multiple paths at once.
+
+        Resolves and validates every path before mutating internal state so a
+        conflict or unresolvable path never leaves partial leases behind.
+        Duplicate resolved paths within the same batch are deduplicated.
+
+        Parameters
+        ----------
+        archive_paths : Iterable[str | os.PathLike[str]]
+            Archive paths to protect (e.g., all `.big` files in a `BigOverlay`
+            or both sides of a `BigDiff` comparison).
+
+        Returns
+        -------
+        tuple[str, ...]
+            Lease identifiers to pass to `release_open_archives`.
+
+        Raises
+        ------
+        ArchiveIOError
+            If any path cannot be resolved or is targeted by an active file write.
+        """
+        unique_entries: list[tuple[Path, tuple[str, ...]]] = []
+        seen_parts: set[tuple[str, ...]] = set()
+        for raw_path in archive_paths:
+            resolved = resolve_path(raw_path)
+            parts = normalized_path_parts(resolved)
+            if parts not in seen_parts:
+                seen_parts.add(parts)
+                unique_entries.append((resolved, parts))
+
+        if not unique_entries:
+            return ()
+
+        with self._lock:
+            for resolved, parts in unique_entries:
+                for active in self._write_leases.values():
+                    if active.kind == "file" and active.parts == parts:
+                        raise ArchiveIOError(
+                            f"Cannot open '{resolved.name}' while another operation "
+                            "is writing to it.",
+                            str(resolved),
+                        )
+
+            lease_ids: list[str] = []
+            for resolved, parts in unique_entries:
+                lease_id = uuid.uuid4().hex
+                self._open_archives[lease_id] = _OpenArchiveLease(
+                    lease_id=lease_id,
+                    path=resolved,
+                    parts=parts,
+                )
+                lease_ids.append(lease_id)
+            return tuple(lease_ids)
+
+    def release_open_archives(self, lease_ids: Iterable[str]) -> int:
+        """
+        Release multiple open-archive leases atomically and idempotently.
+
+        Parameters
+        ----------
+        lease_ids : Iterable[str]
+            Lease identifiers returned by `acquire_open_archives`.
+
+        Returns
+        -------
+        int
+            Number of active leases removed.
+        """
+        removed = 0
+        with self._lock:
+            for lease_id in lease_ids:
+                if self._open_archives.pop(lease_id, None) is not None:
+                    removed += 1
+        return removed
 
     def acquire_write(
         self,

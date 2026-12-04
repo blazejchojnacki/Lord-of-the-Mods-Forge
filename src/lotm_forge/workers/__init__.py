@@ -10,6 +10,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 from .archive_jobs import (
+    CheckOverwritesJob,
+    CheckOverwritesResult,
     ExtractableArchiveSession,
     ExtractArchiveJob,
     ExtractArchiveResult,
@@ -39,6 +41,8 @@ __all__ = [
     "DEFAULT_PROGRESS_INTERVAL_SEC",
     "BaseJob",
     "CancelToken",
+    "CheckOverwritesJob",
+    "CheckOverwritesResult",
     "ExtractArchiveJob",
     "ExtractArchiveResult",
     "ExtractEntryJob",

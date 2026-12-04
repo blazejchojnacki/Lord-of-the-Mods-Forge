@@ -27,6 +27,7 @@ from lotm_forge import APP_NAME
 from lotm_forge.core.errors import ArchiveNotFoundError, SettingsError
 from lotm_forge.core.session import (
     ArchiveEntryInfo,
+    OverwriteEntryInfo,
     PreviewPayload,
     ProgressCallback,
 )
@@ -78,6 +79,14 @@ class _FakeWindowSession:
     def read_preview(self, entry_name: str, max_bytes: int) -> PreviewPayload:
         return PreviewPayload(data=b"preview", total_size=7, truncated=False)
 
+    def find_overwrites(
+        self,
+        output_dir: str | os.PathLike[str],
+        *,
+        filter_pattern: str = "",
+    ) -> list[OverwriteEntryInfo]:
+        return []
+
     def extract(
         self,
         output_dir: str | os.PathLike[str],
@@ -85,6 +94,7 @@ class _FakeWindowSession:
         filter_pattern: str = "",
         progress_callback: ProgressCallback | None = None,
         create_directories: bool = True,
+        safe_mode: bool = False,
     ) -> None:
         return None
 

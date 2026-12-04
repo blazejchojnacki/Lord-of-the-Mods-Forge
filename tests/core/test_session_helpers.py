@@ -29,6 +29,7 @@ from lotm_forge.core.errors import (
 from lotm_forge.core.session import (
     ArchiveEntryInfo,
     BigArchiveSession,
+    OverwriteEntryInfo,
     ProgressInfo,
     pack_directory,
 )
@@ -41,6 +42,16 @@ class _FakeEntry:
     offset: int = 0
 
 
+@dataclass
+class _FakeOverwrite:
+    name: str
+    size: int
+    offset: int
+    target_path: Path
+    existing_size: int
+    is_directory: bool
+
+
 class _FakeNativeArchive:
     """Configurable stand-in for lotm.big.BigArchive to test wrapper branches."""
 
@@ -48,6 +59,10 @@ class _FakeNativeArchive:
         self.closed = False
         self.resolve_fn: Callable[[str], _FakeEntry] | None = None
         self.get_entries_fn: Callable[[str], list[_FakeEntry]] | None = None
+        self.find_overwrites_fn: Callable[[Path, str], list[_FakeOverwrite]] | None = (
+            None
+        )
+        self.extract_all_calls: list[tuple[Path, str, bool, bool]] = []
         self.read_entry_fn: Callable[[Any], bytes] | None = None
         self.stream_entry_fn: (
             Callable[[Any, Callable[[memoryview], bool | None]], None] | None
@@ -63,6 +78,27 @@ class _FakeNativeArchive:
     def get_entries(self, filter_pattern: str = "") -> list[_FakeEntry]:
         assert self.get_entries_fn is not None
         return self.get_entries_fn(filter_pattern)
+
+    def find_overwrites(
+        self,
+        output_dir: Path,
+        filter_pattern: str = "",
+    ) -> list[_FakeOverwrite]:
+        assert self.find_overwrites_fn is not None
+        return self.find_overwrites_fn(output_dir, filter_pattern)
+
+    def extract_all(
+        self,
+        output_dir: Path,
+        *,
+        progress_callback: Any = None,
+        filter_pattern: str = "",
+        create_directories: bool = True,
+        safe_mode: bool = False,
+    ) -> None:
+        self.extract_all_calls.append(
+            (output_dir, filter_pattern, create_directories, safe_mode),
+        )
 
     def read_entry(self, entry: Any) -> bytes:
         assert self.read_entry_fn is not None
@@ -277,3 +313,58 @@ def test_extract_entry_zero_byte_fallback_and_temp_creation_error(
     monkeypatch.setattr(tempfile, "NamedTemporaryFile", fail_tempfile)
     with pytest.raises(ArchiveIOError):
         session.extract_entry_to_file("empty.txt", tmp_path / "never.txt")
+
+
+def test_find_overwrites_and_safe_mode_forwarding(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    session, fake = _make_fake_session(monkeypatch, tmp_path)
+    target = tmp_path / "out" / "data" / "weapon.ini"
+    fake.find_overwrites_fn = lambda _out, _pat: [
+        _FakeOverwrite(
+            name="data\\weapon.ini",
+            size=64,
+            offset=32,
+            target_path=target,
+            existing_size=12,
+            is_directory=False,
+        ),
+    ]
+
+    overwrites = session.find_overwrites(tmp_path / "out", filter_pattern="*.ini")
+    assert overwrites == [
+        OverwriteEntryInfo(
+            name="data\\weapon.ini",
+            size=64,
+            offset=32,
+            target_path=target,
+            existing_size=12,
+            is_directory=False,
+        ),
+    ]
+
+    def fail_overwrites(_out: Path, _pat: str) -> list[_FakeOverwrite]:
+        raise BigArchiveError("scan failed")
+
+    fake.find_overwrites_fn = fail_overwrites
+    with pytest.raises(ArchiveIOError):
+        session.find_overwrites(tmp_path / "out")
+
+    session.extract(
+        tmp_path / "out",
+        filter_pattern="data\\*",
+        create_directories=False,
+        safe_mode=True,
+    )
+    assert fake.extract_all_calls == [(tmp_path / "out", "data\\*", False, True)]
+
+    overlay_entry = ArchiveEntryInfo(
+        name="data\\a.ini",
+        size=10,
+        offset=64,
+        source_archive=tmp_path / "patch.big",
+        override_count=2,
+    )
+    assert overlay_entry.source_archive == tmp_path / "patch.big"
+    assert overlay_entry.override_count == 2

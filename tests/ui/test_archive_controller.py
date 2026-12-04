@@ -28,6 +28,7 @@ from lotm_forge.core.errors import (
 from lotm_forge.core.paths import normalize_path_key
 from lotm_forge.core.session import (
     ArchiveEntryInfo,
+    OverwriteEntryInfo,
     PreviewPayload,
     ProgressCallback,
 )
@@ -72,6 +73,14 @@ class _FakeControllerSession:
     def read_preview(self, entry_name: str, max_bytes: int) -> PreviewPayload:
         return PreviewPayload(data=b"abc", total_size=3, truncated=False)
 
+    def find_overwrites(
+        self,
+        output_dir: str | os.PathLike[str],
+        *,
+        filter_pattern: str = "",
+    ) -> list[OverwriteEntryInfo]:
+        return []
+
     def extract(
         self,
         output_dir: str | os.PathLike[str],
@@ -79,6 +88,7 @@ class _FakeControllerSession:
         filter_pattern: str = "",
         progress_callback: ProgressCallback | None = None,
         create_directories: bool = True,
+        safe_mode: bool = False,
     ) -> None:
         self.extract_calls.append((Path(output_dir), filter_pattern))
         if self.extract_error is not None:

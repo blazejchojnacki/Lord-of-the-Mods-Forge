@@ -80,6 +80,7 @@ def test_settings_store_missing_file_returns_defaults(tmp_path: Path) -> None:
     loaded = store.load()
     assert loaded == AppSettings()
     assert loaded.confirm_exit_with_active_jobs is True
+    assert loaded.safe_extraction is True
 
 
 def test_settings_store_roundtrip_and_no_leftover_temp_files(tmp_path: Path) -> None:
@@ -90,12 +91,16 @@ def test_settings_store_roundtrip_and_no_leftover_temp_files(tmp_path: Path) -> 
         last_extract_dir=str(tmp_path / "out"),
         last_pack_source_dir=str(tmp_path / "src"),
         last_pack_output_dir=str(tmp_path / "dist"),
+        last_overlay_dir=str(tmp_path / "overlay"),
+        last_diff_dir=str(tmp_path / "diff"),
+        last_patch_output_dir=str(tmp_path / "patches"),
         theme="light",
         window_geometry_b64="Z2VvbQ==",
         window_state_b64="c3RhdGU=",
         preview_max_text_bytes=65_536,
         preview_max_hex_bytes=1_024,
         confirm_exit_with_active_jobs=False,
+        safe_extraction=False,
     )
 
     store.save(original)
@@ -130,10 +135,14 @@ def test_settings_store_coerces_invalid_field_values(tmp_path: Path) -> None:
             *[f"C:\\mods\\m{i}.big" for i in range(MAX_RECENT_FILES + 2)],
         ],
         "last_open_dir": 42,
+        "last_overlay_dir": None,
+        "last_diff_dir": 99,
+        "last_patch_output_dir": [],
         "theme": "solarized",
         "preview_max_text_bytes": -10,
         "preview_max_hex_bytes": True,
         "confirm_exit_with_active_jobs": "false",
+        "safe_extraction": "no",
     }
     config_path.write_text(json.dumps(payload), encoding="utf-8")
 
@@ -141,10 +150,14 @@ def test_settings_store_coerces_invalid_field_values(tmp_path: Path) -> None:
     assert len(loaded.recent_files) == MAX_RECENT_FILES
     assert loaded.recent_files[0] == "C:\\mods\\a.big"
     assert loaded.last_open_dir == ""
+    assert loaded.last_overlay_dir == ""
+    assert loaded.last_diff_dir == ""
+    assert loaded.last_patch_output_dir == ""
     assert loaded.theme == "dark"
     assert loaded.preview_max_text_bytes == DEFAULT_PREVIEW_MAX_TEXT_BYTES
     assert loaded.preview_max_hex_bytes == DEFAULT_PREVIEW_MAX_HEX_BYTES
     assert loaded.confirm_exit_with_active_jobs is True
+    assert loaded.safe_extraction is True
 
 
 def test_settings_store_clamps_preview_limits_to_bounds(tmp_path: Path) -> None:

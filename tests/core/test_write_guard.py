@@ -167,3 +167,51 @@ def test_write_guard_concurrent_acquire_allows_single_winner(
     assert guard.active_write_count == 1
     assert guard.release_write(winners[0]) is True
     assert guard.active_write_count == 0
+
+
+def test_write_guard_multi_archive_leases_are_atomic_and_deduplicated(
+    tmp_path: Path,
+) -> None:
+    guard = WritePathGuard()
+    base = tmp_path / "01_base.big"
+    patch = tmp_path / "02_patch.big"
+    extra = tmp_path / "03_extra.big"
+
+    # Empty batch acquires nothing cleanly.
+    assert guard.acquire_open_archives([]) == ()
+    assert guard.open_archive_count == 0
+    assert guard.release_open_archives([]) == 0
+
+    # Duplicate paths (including case/dot variants) collapse into unique leases.
+    leases = guard.acquire_open_archives([base, tmp_path / "." / "01_base.big", patch])
+    assert len(leases) == 2
+    assert guard.open_archive_count == 2
+    assert guard.is_archive_open(base) is True
+    assert guard.is_archive_open(patch) is True
+
+    # File write to any leased archive is blocked while overlay leases exist.
+    with pytest.raises(ArchiveIOError, match="currently open"):
+        guard.acquire_write(base, kind="file")
+    with pytest.raises(ArchiveIOError, match="currently open"):
+        guard.acquire_write(patch, kind="file")
+
+    # Release removes all leases and is idempotent on repeat or unknown IDs.
+    assert guard.release_open_archives([*leases, "nonexistent"]) == 2
+    assert guard.release_open_archives(leases) == 0
+    assert guard.open_archive_count == 0
+
+    # Active file write on the second archive aborts the entire batch atomically.
+    write_lease = guard.acquire_write(patch, kind="file", description="pack")
+    with pytest.raises(ArchiveIOError, match="writing to it"):
+        guard.acquire_open_archives([base, patch, extra])
+    assert guard.open_archive_count == 0
+    assert guard.is_archive_open(base) is False
+    assert guard.is_archive_open(extra) is False
+
+    assert guard.release_write(write_lease) is True
+    # Directory write does not block acquire_open_archives.
+    dir_lease = guard.acquire_write(tmp_path, kind="directory")
+    ok_leases = guard.acquire_open_archives([base, patch])
+    assert len(ok_leases) == 2
+    assert guard.release_open_archives(ok_leases) == 2
+    assert guard.release_write(dir_lease) is True

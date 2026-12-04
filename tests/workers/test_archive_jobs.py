@@ -20,11 +20,14 @@ import lotm_forge.workers.archive_jobs as archive_jobs_module
 from lotm_forge.core.errors import ArchiveIOError, OperationCancelledError
 from lotm_forge.core.session import (
     ArchiveEntryInfo,
+    OverwriteEntryInfo,
     PreviewPayload,
     ProgressCallback,
     ProgressInfo,
 )
 from lotm_forge.workers.archive_jobs import (
+    CheckOverwritesJob,
+    CheckOverwritesResult,
     ExtractArchiveJob,
     ExtractArchiveResult,
     ExtractEntryJob,
@@ -60,7 +63,10 @@ class _FakeExtractableSession:
         )
         self.on_get_entries: Callable[[], None] | None = None
         self.on_read_preview: Callable[[str, int], PreviewPayload] | None = None
-        self.extract_calls: list[tuple[Path, str, bool]] = []
+        self.on_find_overwrites: (
+            Callable[[Path, str], list[OverwriteEntryInfo]] | None
+        ) = None
+        self.extract_calls: list[tuple[Path, str, bool, bool]] = []
         self.extract_entry_calls: list[tuple[str, Path]] = []
         self.progress_steps: list[ProgressInfo] = [
             ProgressInfo("data\\ini\\weapon.ini", 64, 128, 64, 128),
@@ -93,6 +99,16 @@ class _FakeExtractableSession:
             return self.on_read_preview(entry_name, max_bytes)
         return PreviewPayload(data=b"Weapon Sword", total_size=12, truncated=False)
 
+    def find_overwrites(
+        self,
+        output_dir: str | os.PathLike[str],
+        *,
+        filter_pattern: str = "",
+    ) -> list[OverwriteEntryInfo]:
+        if self.on_find_overwrites is not None:
+            return self.on_find_overwrites(Path(output_dir), filter_pattern)
+        return []
+
     def extract(
         self,
         output_dir: str | os.PathLike[str],
@@ -100,9 +116,10 @@ class _FakeExtractableSession:
         filter_pattern: str = "",
         progress_callback: ProgressCallback | None = None,
         create_directories: bool = True,
+        safe_mode: bool = False,
     ) -> None:
         self.extract_calls.append(
-            (Path(output_dir), filter_pattern, create_directories),
+            (Path(output_dir), filter_pattern, create_directories, safe_mode),
         )
         for step in self.progress_steps:
             if progress_callback is not None and not progress_callback(step):
@@ -153,6 +170,17 @@ def test_archive_jobs_execute_synchronously(tmp_path: Path) -> None:
     assert preview_result.payload.data == b"Weapon Sword"
 
     extract_dir = tmp_path / "out_dir"
+    check_job = CheckOverwritesJob(
+        session,
+        extract_dir,
+        filter_pattern="data\\*",
+    )
+    assert check_job.category == JobCategory.BACKGROUND
+    check_result = check_job.execute()
+    assert check_result.output_dir == extract_dir
+    assert check_result.filter_pattern == "data\\*"
+    assert check_result.conflicts == ()
+
     extract_job = ExtractArchiveJob(
         session,
         extract_dir,
@@ -327,6 +355,7 @@ def test_extract_archive_job_success_progress_and_cancel(
         out_dir,
         filter_pattern="data\\ini\\*",
         create_directories=False,
+        safe_mode=True,
         progress_interval_sec=0.0,
     )
 
@@ -339,7 +368,7 @@ def test_extract_archive_job_success_progress_and_cancel(
         assert isinstance(result, ExtractArchiveResult)
         assert result.output_dir == out_dir
         assert result.filter_pattern == "data\\ini\\*"
-        assert session.extract_calls == [(out_dir, "data\\ini\\*", False)]
+        assert session.extract_calls == [(out_dir, "data\\ini\\*", False, True)]
         assert len(progress_list) == 2
 
         cancel_job = ExtractArchiveJob(session, out_dir, progress_interval_sec=0.0)
@@ -476,5 +505,58 @@ def test_pack_directory_job_default_fn_and_cancellation(
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
             manager.submit(cancel_job)
         assert cancelled == ["Cancelled pack."]
+    finally:
+        manager.shutdown()
+
+
+def test_check_overwrites_job_success_and_cancellation(
+    qtbot: QtBot,
+    tmp_path: Path,
+) -> None:
+    session = _FakeExtractableSession(tmp_path / "mod.big")
+    out_dir = tmp_path / "dest"
+    conflict = OverwriteEntryInfo(
+        name="data\\ini\\weapon.ini",
+        size=128,
+        offset=64,
+        target_path=out_dir / "data" / "ini" / "weapon.ini",
+        existing_size=64,
+        is_directory=False,
+    )
+    session.on_find_overwrites = lambda _dir, _pat: [conflict]
+
+    manager = JobManager(max_threads=1)
+    results: list[object] = []
+    cancelled: list[str] = []
+    manager.job_succeeded.connect(lambda _jid, res: results.append(res))
+    manager.job_cancelled.connect(lambda _jid, reason: cancelled.append(reason))
+
+    ok_job = CheckOverwritesJob(session, out_dir, filter_pattern="data\\*")
+    assert ok_job.category == JobCategory.BACKGROUND
+
+    cancel_job = CheckOverwritesJob(session, out_dir)
+
+    def cancel_during_scan(
+        _dir: Path,
+        _pat: str,
+    ) -> list[OverwriteEntryInfo]:
+        cancel_job.cancel()
+        return [conflict]
+
+    try:
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            manager.submit(ok_job)
+
+        assert len(results) == 1
+        res = results[0]
+        assert isinstance(res, CheckOverwritesResult)
+        assert res.output_dir == out_dir
+        assert res.filter_pattern == "data\\*"
+        assert res.conflicts == (conflict,)
+
+        session.on_find_overwrites = cancel_during_scan
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            manager.submit(cancel_job)
+        assert len(cancelled) == 1
     finally:
         manager.shutdown()

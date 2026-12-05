@@ -437,6 +437,7 @@ def test_overwrite_conflict_dialog_rendering_details_and_directory_warning(
     qtbot.addWidget(single_dlg)
     assert "1 existing item" in single_dlg.summary_text
     assert single_dlg.has_directory_collisions is False
+    assert single_dlg.overwrite_button.isEnabled() is True
     assert single_dlg.details_visible is False
     assert single_dlg.conflict_tree.topLevelItemCount() == 1
     single_dlg.toggle_details_button.click()
@@ -445,15 +446,21 @@ def test_overwrite_conflict_dialog_rendering_details_and_directory_warning(
     single_dlg.toggle_details_button.click()
     assert single_dlg.details_visible is False
     assert single_dlg.toggle_details_button.text() == "Show Conflicts (1)"
+    single_dlg.overwrite_button.click()
+    assert single_dlg.result() == 1
 
     multi_dlg = OverwriteConflictDialog(out_dir, [file_conflict, dir_conflict])
     qtbot.addWidget(multi_dlg)
     assert "2 existing items" in multi_dlg.summary_text
     assert multi_dlg.has_directory_collisions is True
+    assert multi_dlg.overwrite_button.isEnabled() is False
+    assert "Remove or rename" in multi_dlg.overwrite_button.toolTip()
     assert multi_dlg.conflict_tree.topLevelItem(1).text(2) == "[Directory]"
 
     two_dir_dlg = OverwriteConflictDialog(out_dir, [dir_conflict, dir_conflict])
     qtbot.addWidget(two_dir_dlg)
     assert two_dir_dlg.has_directory_collisions is True
-    two_dir_dlg.overwrite_button.click()
-    assert two_dir_dlg.result() == 1
+    assert two_dir_dlg.overwrite_button.isEnabled() is False
+    # Programmatic accept is also blocked while directory collisions exist.
+    two_dir_dlg.accept()
+    assert two_dir_dlg.result() == 0

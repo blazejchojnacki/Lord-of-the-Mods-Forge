@@ -17,7 +17,7 @@ from typing import ClassVar
 import pytest
 from PySide6.QtCore import QAbstractItemModel, QModelIndex, Qt
 from PySide6.QtGui import QBrush, QGuiApplication, QStandardItem, QStandardItemModel
-from PySide6.QtWidgets import QDialog, QFileDialog
+from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
 from pytestqt.modeltest import ModelTester
 from pytestqt.qtbot import QtBot
 
@@ -37,6 +37,11 @@ from lotm_forge.ui.dialogs.compare_dialog import (
     CompareRequest,
     validate_compare_paths,
 )
+from lotm_forge.ui.dialogs.export_patch_dialog import (
+    ExportPatchDialog,
+    ExportPatchRequest,
+    validate_patch_output_path,
+)
 from lotm_forge.ui.models.diff_table_model import (
     DiffColumn,
     DiffDataRole,
@@ -44,7 +49,12 @@ from lotm_forge.ui.models.diff_table_model import (
     DiffTableModel,
     format_signed_byte_delta,
 )
-from lotm_forge.ui.views.diff_tab import DiffTab, build_unified_text_diff
+from lotm_forge.ui.views.diff_tab import (
+    DiffTab,
+    UnifiedDiffHighlighter,
+    build_unified_text_diff,
+)
+from lotm_forge.ui.views.previews import TextPreviewWidget
 from lotm_forge.workers.diff_jobs import CompareArchivesResult
 from lotm_forge.workers.job_manager import JobManager
 
@@ -452,6 +462,59 @@ def test_diff_tab_previews_unified_mode_context_menu_and_identical_state(
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
             _select_path("data\\art\\hero.w3d")
         assert "available for text entries only" in tab.unified_diff_text
+        assert tab.sync_scroll_checkbox.isEnabled() is False
+
+        # Switch back to Side-by-Side and verify synchronized scrolling on text entry.
+        tab.resize(800, 600)
+        tab.show()
+        tab.side_by_side_button.click()
+        assert tab.sync_scroll_checkbox.isEnabled() is True
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            _select_path("data\\ini\\weapon.ini")
+        base_widget = tab.base_preview_pane.active_widget
+        target_widget = tab.target_preview_pane.active_widget
+        assert isinstance(base_widget, TextPreviewWidget)
+        assert isinstance(target_widget, TextPreviewWidget)
+        long_text = "\n".join(f"Line {idx}" for idx in range(200))
+        base_widget.editor.setPlainText(long_text)
+        target_widget.editor.setPlainText(long_text)
+        qtbot.waitUntil(
+            lambda: (
+                base_widget.editor.verticalScrollBar().maximum() >= 20
+                and target_widget.editor.verticalScrollBar().maximum() >= 20
+            ),
+            timeout=5_000,
+        )
+        base_bar = base_widget.editor.verticalScrollBar()
+        target_bar = target_widget.editor.verticalScrollBar()
+        base_bar.setValue(15)
+        assert target_bar.value() == 15
+        target_bar.setValue(7)
+        assert base_bar.value() == 7
+
+        # Disabling sync scroll unlinks both scrollbars cleanly.
+        tab.sync_scroll_checkbox.setChecked(False)
+        base_bar.setValue(20)
+        assert target_bar.value() == 7
+        # Guard branches when unlinked or already syncing.
+        tab._on_base_scroll_changed(12)
+        tab._on_target_scroll_changed(12)
+        tab.sync_scroll_checkbox.setChecked(True)
+        tab._syncing_scroll = True
+        tab._on_base_scroll_changed(18)
+        tab._on_target_scroll_changed(18)
+        tab._syncing_scroll = False
+
+        # UnifiedDiffHighlighter styles headers, hunks, adds, removes, and context.
+        assert isinstance(tab.unified_highlighter, UnifiedDiffHighlighter)
+        tab.unified_diff_button.click()
+        assert "--- " in tab.unified_diff_text
+        assert "+++ " in tab.unified_diff_text
+        assert "@@ " in tab.unified_diff_text
+        assert "-Damage = 10" in tab.unified_diff_text
+        assert "+Damage = 99" in tab.unified_diff_text
+        tab.unified_highlighter.highlightBlock("")
+        tab.unified_highlighter.highlightBlock(" context line")
 
         # Switch back to Side-by-Side, then inspect ADDED and REMOVED entries.
         tab.side_by_side_button.click()
@@ -671,32 +734,35 @@ def test_diff_controller_compare_patch_conflicts_and_closing(
         assert _StubErrorBox.shown[-1][0] == "Export Delta Patch Failed"
         guard.release_open_archive(open_lease)
 
-        # Prompt export cancelled then accepted.
+        # Prompt export cancelled then accepted via ExportPatchDialog.
+        class _StubExportDialog:
+            code: ClassVar[int] = int(QDialog.DialogCode.Rejected)
+            req: ClassVar[ExportPatchRequest | None] = None
+
+            def __init__(self, *_a: object, **_kw: object) -> None:
+                return None
+
+            def exec(self) -> int:
+                return _StubExportDialog.code
+
+            def export_request(self) -> ExportPatchRequest | None:
+                return _StubExportDialog.req
+
         monkeypatch.setattr(
-            QFileDialog,
-            "getSaveFileName",
-            staticmethod(lambda *_a, **_kw: ("", "")),
+            diff_controller_module,
+            "ExportPatchDialog",
+            _StubExportDialog,
         )
         assert controller.prompt_and_export_patch(summary) is None
 
-        monkeypatch.setattr(
-            QFileDialog,
-            "getSaveFileName",
-            staticmethod(lambda *_a, **_kw: (str(patch_out), "BIG")),
+        _StubExportDialog.code = int(QDialog.DialogCode.Accepted)
+        _StubExportDialog.req = ExportPatchRequest(
+            output_file=patch_out,
+            open_after_export=True,
         )
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
             assert controller.prompt_and_export_patch(summary) is not None
         assert guard.active_write_count == 0
-
-        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
-            assert (
-                controller.export_delta_patch(
-                    summary,
-                    patch_out,
-                    open_after_export=True,
-                )
-                is not None
-            )
         assert open_requests == [patch_out.resolve()]
 
         # Submit failures release leases cleanly.
@@ -738,3 +804,103 @@ def test_diff_controller_compare_patch_conflicts_and_closing(
         assert len(_StubErrorBox.shown) == prior
     finally:
         manager.shutdown()
+
+
+def test_export_patch_dialog_validation_removed_notice_and_overwrite(
+    monkeypatch: pytest.MonkeyPatch,
+    qtbot: QtBot,
+    tmp_path: Path,
+) -> None:
+    base_path = tmp_path / "base.big"
+    target_path = tmp_path / "target.big"
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    existing_patch = out_dir / "existing.big"
+    existing_patch.write_bytes(b"BIG4")
+
+    assert validate_patch_output_path("") is not None
+    assert validate_patch_output_path(str(out_dir)) is not None
+    assert validate_patch_output_path(str(tmp_path / "missing" / "p.big")) is not None
+    assert validate_patch_output_path(str(out_dir / "new.big")) is None
+
+    summary_with_removed = DiffSummary(
+        base_path=base_path,
+        target_path=target_path,
+        filter_pattern="*.ini",
+        entries=_sample_diff_entries(),
+        added_count=1,
+        modified_count=1,
+        removed_count=1,
+        unchanged_count=1,
+    )
+    dialog = ExportPatchDialog(
+        summary_with_removed,
+        initial_output_dir=str(out_dir),
+    )
+    qtbot.addWidget(dialog)
+    assert dialog.export_button.isEnabled() is True
+    assert dialog.open_after_checkbox.isChecked() is True
+    assert "1 removed entry" in dialog.removed_notice_text
+    assert dialog.output_input.text() == str(out_dir / "target_patch.big")
+
+    # Invalid output clears export_request and blocks accept().
+    dialog.output_input.setText("")
+    assert dialog.export_button.isEnabled() is False
+    assert dialog.export_request() is None
+    assert dialog.validation_message != ""
+    dialog.accept()
+    assert dialog.result() == 0
+
+    # Browse button updates destination field (both cancelled and selected).
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        staticmethod(lambda *_a, **_kw: ("", "")),
+    )
+    dialog._on_browse_output()
+    assert dialog.output_input.text() == ""
+
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        staticmethod(lambda *_a, **_kw: (str(existing_patch), "BIG")),
+    )
+    dialog._on_browse_output()
+    assert dialog.output_input.text() == str(existing_patch)
+
+    # Existing output file prompts overwrite confirmation (No blocks, Yes accepts).
+    answers = [QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes]
+    monkeypatch.setattr(
+        "lotm_forge.ui.dialogs.export_patch_dialog.QMessageBox.question",
+        staticmethod(lambda *_a, **_kw: answers.pop(0)),
+    )
+    dialog.accept()
+    assert dialog.result() == 0
+
+    dialog.open_after_checkbox.setChecked(False)
+    dialog.accept()
+    assert dialog.result() == int(QDialog.DialogCode.Accepted)
+    req = dialog.export_request()
+    assert req == ExportPatchRequest(
+        output_file=existing_patch,
+        open_after_export=False,
+    )
+
+    # Zero removed entries hides deletion notice and falls back to target parent.
+    summary_no_removed = DiffSummary(
+        base_path=base_path,
+        target_path=target_path,
+        filter_pattern="",
+        entries=(_sample_diff_entries()[0],),
+        added_count=1,
+        modified_count=0,
+        removed_count=0,
+        unchanged_count=0,
+    )
+    clean_dialog = ExportPatchDialog(
+        summary_no_removed,
+        initial_output_dir=str(tmp_path / "missing_dir"),
+    )
+    qtbot.addWidget(clean_dialog)
+    assert clean_dialog.removed_notice_text == ""
+    assert clean_dialog.output_input.text() == str(tmp_path / "target_patch.big")

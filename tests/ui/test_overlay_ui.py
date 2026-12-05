@@ -18,11 +18,11 @@ from typing import ClassVar
 import pytest
 from PySide6.QtCore import QModelIndex, Qt
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QDialog, QFileDialog
+from PySide6.QtWidgets import QAbstractItemView, QDialog, QFileDialog
 from pytestqt.qtbot import QtBot
 
 import lotm_forge.ui.controllers.overlay_controller as overlay_controller_module
-from lotm_forge.core.errors import ArchiveIOError, ForgeError
+from lotm_forge.core.errors import ArchiveIOError, ArchiveNotFoundError, ForgeError
 from lotm_forge.core.session import (
     ArchiveEntryInfo,
     OverwriteEntryInfo,
@@ -242,6 +242,22 @@ def test_validate_overlay_paths_and_dialog_workflow(
         staticmethod(lambda *_a, **_kw: ""),
     )
     dialog._on_add_folder()
+
+    # Drag-and-drop internal reordering is enabled and renumbers rows via rowsMoved.
+    assert (
+        dialog.archive_list.dragDropMode()
+        == QAbstractItemView.DragDropMode.InternalMove
+    )
+    assert dialog.archive_list.defaultDropAction() == Qt.DropAction.MoveAction
+    item = dialog.archive_list.takeItem(2)
+    dialog.archive_list.insertItem(0, item)
+    dialog._on_rows_moved(QModelIndex(), 2, 2, QModelIndex(), 0)
+    assert dialog.archive_paths() == (c, a, b)
+    assert dialog.archive_list.item(0).text().startswith("1. 03_fix.big")
+    # Restore (a, b, c) order before exercising Move Up/Down buttons.
+    item_back = dialog.archive_list.takeItem(0)
+    dialog.archive_list.insertItem(2, item_back)
+    dialog._on_rows_moved(QModelIndex(), 0, 0, QModelIndex(), 2)
 
     # Reorder up/down and remove.
     dialog.archive_list.setCurrentRow(2)
@@ -465,6 +481,17 @@ def test_overlay_controller_open_reload_errors_and_closing(
             assert guard.open_archive_count == 0
 
         # Worker failure and cancellation slots.
+        settings.add_recent_overlay(tmp_path)
+        recent_changes: list[bool] = []
+        controller.recent_overlays_changed.connect(lambda: recent_changes.append(True))
+        controller._directory_jobs["missing_dir"] = tmp_path
+        controller._on_open_failed(
+            "missing_dir",
+            ArchiveNotFoundError("Overlay directory missing", "ENOENT"),
+        )
+        assert str(tmp_path) not in settings.recent_overlays
+        assert recent_changes == [True]
+
         controller._on_open_succeeded("bad", "not-a-result")
         controller._on_open_failed("j1", ForgeError("Broken overlay", "detail"))
         controller._on_open_failed("j2", RuntimeError("raw boom"))

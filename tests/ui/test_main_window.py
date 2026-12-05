@@ -36,7 +36,12 @@ from lotm_forge.core.settings import AppSettings, SettingsStore
 from lotm_forge.core.tree_builder import build_archive_tree
 from lotm_forge.core.write_guard import WritePathGuard
 from lotm_forge.ui.dialogs.preferences_dialog import PreferencesResult
-from lotm_forge.ui.main_window import MainWindow, _extract_big_urls
+from lotm_forge.ui.main_window import (
+    MainWindow,
+    _directory_has_big_files,
+    _extract_big_urls,
+    _extract_drop_targets,
+)
 from lotm_forge.ui.views.preview_registry import PreviewRegistration, PreviewRegistry
 from lotm_forge.ui.views.previews import (
     HexPreviewWidget,
@@ -1234,6 +1239,110 @@ def test_main_window_overlay_and_diff_multi_tab_integration(
         assert late_db.closed is True
         assert late_dt.closed is True
         window._is_closing = False
+        window.close()
+    finally:
+        manager.shutdown()
+
+
+def test_main_window_recent_overlays_menu_and_folder_drag_drop(
+    monkeypatch: pytest.MonkeyPatch,
+    qtbot: QtBot,
+    tmp_path: Path,
+) -> None:
+    overlay_dir = tmp_path / "mod_folder"
+    overlay_dir.mkdir()
+    big_in_dir = overlay_dir / "01_base.big"
+    big_in_dir.write_bytes(b"BIG4")
+    empty_dir = tmp_path / "empty_folder"
+    empty_dir.mkdir()
+
+    # Verify helper checks unreadable directory safely via OSError guard.
+    assert _directory_has_big_files(overlay_dir) is True
+    assert _directory_has_big_files(empty_dir) is False
+    assert _directory_has_big_files(tmp_path / "missing") is False
+
+    def fail_iterdir(_self: Path) -> object:
+        raise OSError("access denied")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "iterdir", fail_iterdir)
+        assert _directory_has_big_files(overlay_dir) is False
+
+    def fake_overlay_factory(source: OverlaySource) -> _FakeWindowOverlaySession:
+        return _FakeWindowOverlaySession((big_in_dir,))
+
+    store = SettingsStore(tmp_path / "settings.json")
+    manager = JobManager(max_threads=1)
+    window = MainWindow(
+        settings_store=store,
+        job_manager=manager,
+        overlay_factory=fake_overlay_factory,
+    )
+    qtbot.addWidget(window)
+
+    try:
+        # Empty recent overlays menu starts with disabled placeholder action.
+        initial_actions = window.recent_overlays_menu.actions()
+        assert len(initial_actions) == 1
+        assert initial_actions[0].isEnabled() is False
+
+        # Empty directory drop is ignored; folder with .big files is accepted.
+        empty_mime = QMimeData()
+        empty_mime.setUrls([QUrl.fromLocalFile(str(empty_dir))])
+        assert _extract_drop_targets(empty_mime) == ([], [])
+        empty_drag = QDragEnterEvent(
+            QPointF(5.0, 5.0),
+            Qt.DropAction.CopyAction,
+            empty_mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        window.dragEnterEvent(empty_drag)
+        assert empty_drag.isAccepted() is False
+
+        dir_mime = QMimeData()
+        dir_mime.setUrls([QUrl.fromLocalFile(str(overlay_dir))])
+        assert _extract_drop_targets(dir_mime) == ([], [overlay_dir])
+        dir_drag = QDragEnterEvent(
+            QPointF(5.0, 5.0),
+            Qt.DropAction.CopyAction,
+            dir_mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        window.dragEnterEvent(dir_drag)
+        assert dir_drag.isAccepted() is True
+
+        dir_drop = QDropEvent(
+            QPointF(5.0, 5.0),
+            Qt.DropAction.CopyAction,
+            dir_mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            window.dropEvent(dir_drop)
+        assert dir_drop.isAccepted() is True
+        assert window.current_overlay_tab is not None
+        assert window.settings.recent_overlays == [str(overlay_dir)]
+
+        # Triggering the recent overlay entry opens a tab; Clear empties the menu.
+        recent_actions = [
+            a for a in window.recent_overlays_menu.actions() if not a.isSeparator()
+        ]
+        assert recent_actions[0].text() == str(overlay_dir)
+        assert recent_actions[-1].text() == "Clear Recent Overlays"
+        window.close_all_tabs()
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            recent_actions[0].trigger()
+        assert window.current_overlay_tab is not None
+
+        clear_action = [
+            a for a in window.recent_overlays_menu.actions() if not a.isSeparator()
+        ][-1]
+        clear_action.trigger()
+        assert window.settings.recent_overlays == []
+        assert window.recent_overlays_menu.actions()[0].isEnabled() is False
         window.close()
     finally:
         manager.shutdown()

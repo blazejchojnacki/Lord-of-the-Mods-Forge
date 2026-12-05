@@ -14,6 +14,11 @@ from .compare_dialog import (
     CompareRequest,
     validate_compare_paths,
 )
+from .export_patch_dialog import (
+    ExportPatchDialog,
+    ExportPatchRequest,
+    validate_patch_output_path,
+)
 from .overlay_dialog import (
     OverlayConfigDialog,
     OverlayRequest,
@@ -30,6 +35,8 @@ from .preferences_dialog import PreferencesDialog, PreferencesResult
 __all__ = [
     "CompareArchivesDialog",
     "CompareRequest",
+    "ExportPatchDialog",
+    "ExportPatchRequest",
     "OverlayConfigDialog",
     "OverlayRequest",
     "OverwriteConflictDialog",
@@ -40,4 +47,5 @@ __all__ = [
     "validate_compare_paths",
     "validate_overlay_paths",
     "validate_pack_paths",
+    "validate_patch_output_path",
 ]

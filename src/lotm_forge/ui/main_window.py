@@ -78,18 +78,40 @@ _DEFAULT_WINDOW_WIDTH = 1280
 _DEFAULT_WINDOW_HEIGHT = 800
 
 
-def _extract_big_urls(mime_data: QMimeData) -> list[Path]:
-    """Return local `.big` file paths present in a drag-and-drop payload."""
+def _directory_has_big_files(folder: Path) -> bool:
+    """Return whether `folder` is a readable directory containing a `.big` file."""
+    try:
+        if not folder.is_dir():
+            return False
+        return any(
+            child.is_file() and child.suffix.lower() == ".big"
+            for child in folder.iterdir()
+        )
+    except OSError:
+        return False
+
+
+def _extract_drop_targets(mime_data: QMimeData) -> tuple[list[Path], list[Path]]:
+    """Return ``(big_files, overlay_dirs)`` from a local drag-and-drop payload."""
     if not mime_data.hasUrls():
-        return []
-    paths: list[Path] = []
+        return [], []
+    big_files: list[Path] = []
+    overlay_dirs: list[Path] = []
     for url in mime_data.urls():
         if not url.isLocalFile():
             continue
         candidate = Path(url.toLocalFile())
-        if candidate.suffix.lower() == ".big":
-            paths.append(candidate)
-    return paths
+        if _directory_has_big_files(candidate):
+            overlay_dirs.append(candidate)
+        elif candidate.suffix.lower() == ".big" and not candidate.is_dir():
+            big_files.append(candidate)
+    return big_files, overlay_dirs
+
+
+def _extract_big_urls(mime_data: QMimeData) -> list[Path]:
+    """Return local `.big` file paths present in a drag-and-drop payload."""
+    big_files, _overlay_dirs = _extract_drop_targets(mime_data)
+    return big_files
 
 
 class MainWindow(QMainWindow):
@@ -306,6 +328,11 @@ class MainWindow(QMainWindow):
         return self._recent_menu
 
     @property
+    def recent_overlays_menu(self) -> QMenu:
+        """File -> Open Recent Overlay submenu."""
+        return self._recent_overlays_menu
+
+    @property
     def main_toolbar(self) -> QToolBar:
         """Primary application `QToolBar`."""
         return self._main_toolbar
@@ -504,21 +531,24 @@ class MainWindow(QMainWindow):
             self.close_tab_at(self._tab_widget.count() - 1)
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        """Accept drag gestures carrying at least one local `.big` file URL."""
-        if _extract_big_urls(event.mimeData()):
+        """Accept drag gestures carrying local `.big` files or overlay folders."""
+        big_files, overlay_dirs = _extract_drop_targets(event.mimeData())
+        if big_files or overlay_dirs:
             event.acceptProposedAction()
             return
         event.ignore()
 
     def dropEvent(self, event: QDropEvent) -> None:
-        """Open all `.big` archives dropped onto the main window."""
-        paths = _extract_big_urls(event.mimeData())
-        if not paths:
+        """Open dropped `.big` archives and overlay folders containing `.big` files."""
+        big_files, overlay_dirs = _extract_drop_targets(event.mimeData())
+        if not big_files and not overlay_dirs:
             event.ignore()
             return
         event.acceptProposedAction()
-        for path in paths:
+        for path in big_files:
             self.open_archive(path)
+        for folder in overlay_dirs:
+            self._overlay_controller.open_overlay_directory(folder)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Confirm active-job exit if enabled, persist layout, and stop workers."""
@@ -738,6 +768,8 @@ class MainWindow(QMainWindow):
         self._file_menu.addAction(self._open_custom_overlay_action)
         self._recent_menu = self._file_menu.addMenu("Open &Recent")
         self._rebuild_recent_menu()
+        self._recent_overlays_menu = self._file_menu.addMenu("Open Recent O&verlay")
+        self._rebuild_recent_overlays_menu()
         self._file_menu.addSeparator()
         self._file_menu.addAction(self._close_tab_action)
         self._file_menu.addAction(self._close_all_action)
@@ -819,6 +851,9 @@ class MainWindow(QMainWindow):
 
         self._overlay_controller.overlay_opened.connect(self._on_overlay_opened)
         self._overlay_controller.overlay_reloaded.connect(self._on_overlay_reloaded)
+        self._overlay_controller.recent_overlays_changed.connect(
+            self._rebuild_recent_overlays_menu,
+        )
         self._overlay_controller.settings_changed.connect(self._save_settings)
         self._overlay_controller.log_message.connect(self._log_dock.append_log)
         self._overlay_controller.status_message.connect(self._on_status_message)
@@ -899,6 +934,27 @@ class MainWindow(QMainWindow):
         self._recent_menu.addSeparator()
         clear_action = self._recent_menu.addAction("Clear Recent Files")
         clear_action.triggered.connect(self._on_clear_recent_files)
+
+    @Slot()
+    def _rebuild_recent_overlays_menu(self) -> None:
+        """Populate File -> Open Recent Overlay from the settings MRU list."""
+        self._recent_overlays_menu.clear()
+        if not self._settings.recent_overlays:
+            empty_action = self._recent_overlays_menu.addAction("(No recent overlays)")
+            empty_action.setEnabled(False)
+            return
+
+        for dir_str in self._settings.recent_overlays:
+            action = self._recent_overlays_menu.addAction(dir_str)
+            action.triggered.connect(
+                lambda _checked=False, target=dir_str: (
+                    self._overlay_controller.open_overlay_directory(target)
+                ),
+            )
+
+        self._recent_overlays_menu.addSeparator()
+        clear_action = self._recent_overlays_menu.addAction("Clear Recent Overlays")
+        clear_action.triggered.connect(self._on_clear_recent_overlays)
 
     def _restore_window_layout(self) -> None:
         """Restore saved main window geometry and dock state when present."""
@@ -1284,6 +1340,13 @@ class MainWindow(QMainWindow):
         """Clear the recent archives MRU list and persist settings."""
         self._settings.recent_files.clear()
         self._rebuild_recent_menu()
+        self._save_settings()
+
+    @Slot()
+    def _on_clear_recent_overlays(self) -> None:
+        """Clear the recent overlay directories MRU list and persist settings."""
+        self._settings.recent_overlays.clear()
+        self._rebuild_recent_overlays_menu()
         self._save_settings()
 
     @Slot(int)

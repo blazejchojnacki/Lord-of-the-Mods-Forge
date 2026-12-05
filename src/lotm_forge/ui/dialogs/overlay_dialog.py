@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Slot
+from PySide6.QtCore import QModelIndex, Qt, Slot
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -268,8 +268,8 @@ class OverlayConfigDialog(QDialog):
         root_layout.setSpacing(10)
 
         legend = QLabel(
-            "Load order (top to bottom): later archives override earlier "
-            "archives (SAGE engine load order).",
+            "Load order (top to bottom): drag rows or use Move Up/Down — "
+            "later archives override earlier archives (SAGE engine load order).",
             self,
         )
         legend.setWordWrap(True)
@@ -283,7 +283,15 @@ class OverlayConfigDialog(QDialog):
             QAbstractItemView.SelectionMode.SingleSelection,
         )
         self._archive_list.setAlternatingRowColors(True)
+        self._archive_list.setDragEnabled(True)
+        self._archive_list.setAcceptDrops(True)
+        self._archive_list.setDropIndicatorShown(True)
+        self._archive_list.setDragDropMode(
+            QAbstractItemView.DragDropMode.InternalMove,
+        )
+        self._archive_list.setDefaultDropAction(Qt.DropAction.MoveAction)
         self._archive_list.currentRowChanged.connect(self._on_selection_changed)
+        self._archive_list.model().rowsMoved.connect(self._on_rows_moved)
         body_row.addWidget(self._archive_list, stretch=1)
 
         controls_col = QVBoxLayout()
@@ -397,6 +405,19 @@ class OverlayConfigDialog(QDialog):
     @Slot(int)
     def _on_selection_changed(self, _row: int) -> None:
         """Update Move Up/Down and Remove button enablement on selection change."""
+        self._update_controls()
+
+    @Slot(QModelIndex, int, int, QModelIndex, int)
+    def _on_rows_moved(
+        self,
+        _parent: QModelIndex,
+        _start: int,
+        _end: int,
+        _destination: QModelIndex,
+        _row: int,
+    ) -> None:
+        """Renumber rows and refresh controls after internal drag-and-drop reorder."""
+        self._refresh_row_numbers()
         self._update_controls()
 
     @Slot()

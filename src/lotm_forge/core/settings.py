@@ -80,6 +80,8 @@ class AppSettings:
     ----------
     recent_files : list[str]
         Recently opened archive paths ordered from most to least recent.
+    recent_overlays : list[str]
+        Recently opened overlay directory paths ordered from most to least recent.
     last_open_dir : str
         Last directory used in the Open Archive dialog.
     last_extract_dir : str
@@ -112,6 +114,7 @@ class AppSettings:
     """
 
     recent_files: list[str] = field(default_factory=list)
+    recent_overlays: list[str] = field(default_factory=list)
     last_open_dir: str = ""
     last_extract_dir: str = ""
     last_pack_source_dir: str = ""
@@ -156,6 +159,37 @@ class AppSettings:
         key = os.path.normcase(str(Path(file_path)))
         self.recent_files = [p for p in self.recent_files if os.path.normcase(p) != key]
 
+    def add_recent_overlay(self, dir_path: str | os.PathLike[str]) -> None:
+        """
+        Insert an overlay directory path at the front of the recent-overlays list.
+
+        Deduplicates existing entries using platform path case normalization and
+        caps the list length at `MAX_RECENT_FILES`.
+
+        Parameters
+        ----------
+        dir_path : str | os.PathLike[str]
+            Path to the overlay directory that was mounted.
+        """
+        normalized = str(Path(dir_path))
+        key = os.path.normcase(normalized)
+        filtered = [p for p in self.recent_overlays if os.path.normcase(p) != key]
+        self.recent_overlays = [normalized, *filtered][:MAX_RECENT_FILES]
+
+    def remove_recent_overlay(self, dir_path: str | os.PathLike[str]) -> None:
+        """
+        Remove a directory path from the recent-overlays list if present.
+
+        Parameters
+        ----------
+        dir_path : str | os.PathLike[str]
+            Directory path to remove from the list.
+        """
+        key = os.path.normcase(str(Path(dir_path)))
+        self.recent_overlays = [
+            p for p in self.recent_overlays if os.path.normcase(p) != key
+        ]
+
 
 def _coerce_str(payload: dict[str, object], key: str, default: str) -> str:
     """Return a string field from a decoded JSON object or fall back to default."""
@@ -184,9 +218,9 @@ def _coerce_bounded_positive_int(
     return default
 
 
-def _coerce_recent_files(payload: dict[str, object]) -> list[str]:
-    """Validate, deduplicate, and cap the recent_files list from JSON."""
-    raw = payload.get("recent_files")
+def _coerce_recent_paths(payload: dict[str, object], key: str) -> list[str]:
+    """Validate, deduplicate, and cap a recent-paths list from JSON."""
+    raw = payload.get(key)
     if not isinstance(raw, list):
         return []
 
@@ -195,9 +229,9 @@ def _coerce_recent_files(payload: dict[str, object]) -> list[str]:
     for item in raw:
         if not isinstance(item, str) or not item.strip():
             continue
-        key = os.path.normcase(item)
-        if key not in seen:
-            seen.add(key)
+        norm_key = os.path.normcase(item)
+        if norm_key not in seen:
+            seen.add(norm_key)
             result.append(item)
             if len(result) >= MAX_RECENT_FILES:
                 break
@@ -263,7 +297,8 @@ class SettingsStore:
             theme = "dark"
 
         return AppSettings(
-            recent_files=_coerce_recent_files(payload),
+            recent_files=_coerce_recent_paths(payload, "recent_files"),
+            recent_overlays=_coerce_recent_paths(payload, "recent_overlays"),
             last_open_dir=_coerce_str(payload, "last_open_dir", ""),
             last_extract_dir=_coerce_str(payload, "last_extract_dir", ""),
             last_pack_source_dir=_coerce_str(payload, "last_pack_source_dir", ""),

@@ -10,13 +10,23 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 
 from PySide6.QtCore import QModelIndex, QPoint, Qt, Signal, Slot
-from PySide6.QtGui import QFontDatabase, QGuiApplication
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontDatabase,
+    QGuiApplication,
+    QSyntaxHighlighter,
+    QTextCharFormat,
+    QTextDocument,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
+    QCheckBox,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -25,6 +35,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPlainTextEdit,
     QPushButton,
+    QScrollBar,
     QSplitter,
     QStackedWidget,
     QTreeView,
@@ -54,7 +65,53 @@ from .preview_registry import (
     PreviewRegistration,
     PreviewRegistry,
 )
-from .previews import create_default_preview_registry, decode_preview_text
+from .previews import (
+    TextPreviewWidget,
+    create_default_preview_registry,
+    decode_preview_text,
+)
+
+
+class UnifiedDiffHighlighter(QSyntaxHighlighter):
+    """
+    Syntax highlighter styling unified diff headers, hunks, additions, and removals.
+
+    Parameters
+    ----------
+    document : QTextDocument
+        Target text document belonging to the unified diff viewer.
+    """
+
+    def __init__(self, document: QTextDocument) -> None:
+        super().__init__(document)
+        self._header_format = QTextCharFormat()
+        self._header_format.setForeground(QColor("#3b82f6"))
+        self._header_format.setFontWeight(QFont.Weight.Bold)
+
+        self._hunk_format = QTextCharFormat()
+        self._hunk_format.setForeground(QColor("#a855f7"))
+        self._hunk_format.setFontWeight(QFont.Weight.Bold)
+
+        self._added_format = QTextCharFormat()
+        self._added_format.setForeground(QColor("#2ea043"))
+        self._added_format.setBackground(QColor(46, 160, 67, 36))
+
+        self._removed_format = QTextCharFormat()
+        self._removed_format.setForeground(QColor("#d9534f"))
+        self._removed_format.setBackground(QColor(217, 83, 79, 36))
+
+    def highlightBlock(self, text: str) -> None:
+        """Apply unified diff formatting based on the leading line marker."""
+        if not text:
+            return
+        if text.startswith(("+++ ", "--- ")):
+            self.setFormat(0, len(text), self._header_format)
+        elif text.startswith("@@ "):
+            self.setFormat(0, len(text), self._hunk_format)
+        elif text.startswith("+"):
+            self.setFormat(0, len(text), self._added_format)
+        elif text.startswith("-"):
+            self.setFormat(0, len(text), self._removed_format)
 
 
 def build_unified_text_diff(
@@ -225,6 +282,8 @@ class DiffTab(QWidget):
         self._last_preview_result: ReadDiffPreviewResult | None = None
         self._last_preview_registration: PreviewRegistration | None = None
         self._preview_mode: str = "side_by_side"
+        self._syncing_scroll = False
+        self._linked_scrollbars: tuple[QScrollBar, QScrollBar] | None = None
 
         self._table_model = DiffTableModel(summary.entries, parent=self)
         self._proxy_model = DiffFilterProxyModel(parent=self)
@@ -314,6 +373,16 @@ class DiffTab(QWidget):
         return self._unified_diff_btn
 
     @property
+    def sync_scroll_checkbox(self) -> QCheckBox:
+        """Checkbox controlling synchronized scrolling between side-by-side panes."""
+        return self._sync_scroll_checkbox
+
+    @property
+    def unified_highlighter(self) -> UnifiedDiffHighlighter:
+        """Syntax highlighter attached to the unified diff document."""
+        return self._unified_highlighter
+
+    @property
     def selected_entry(self) -> DiffEntryInfo | None:
         """Currently selected `DiffEntryInfo` row, or ``None``."""
         return self._current_entry
@@ -357,6 +426,7 @@ class DiffTab(QWidget):
         self._preview_mode = mode
         self._side_by_side_btn.setChecked(mode == "side_by_side")
         self._unified_diff_btn.setChecked(mode == "unified")
+        self._sync_scroll_checkbox.setEnabled(mode == "side_by_side")
         if (
             self._current_entry is not None
             and self._last_preview_result is not None
@@ -589,7 +659,15 @@ class DiffTab(QWidget):
         mode_group.addButton(self._side_by_side_btn)
         mode_group.addButton(self._unified_diff_btn)
 
+        self._sync_scroll_checkbox = QCheckBox("Sync scroll", preview_container)
+        self._sync_scroll_checkbox.setChecked(True)
+        self._sync_scroll_checkbox.setToolTip(
+            "Synchronize vertical scrolling between Base and Target text panes",
+        )
+        self._sync_scroll_checkbox.toggled.connect(self._on_sync_scroll_toggled)
+
         mode_row.addWidget(self._preview_entry_label, stretch=1)
+        mode_row.addWidget(self._sync_scroll_checkbox)
         mode_row.addWidget(self._side_by_side_btn)
         mode_row.addWidget(self._unified_diff_btn)
 
@@ -630,6 +708,9 @@ class DiffTab(QWidget):
         self._unified_editor.setFont(
             QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont),
         )
+        self._unified_highlighter = UnifiedDiffHighlighter(
+            self._unified_editor.document(),
+        )
         unified_layout.addWidget(self._unified_banner)
         unified_layout.addWidget(self._unified_editor, stretch=1)
 
@@ -654,6 +735,7 @@ class DiffTab(QWidget):
 
     def _show_placeholder(self, text: str) -> None:
         """Display a centered status or prompt message in the preview pane."""
+        self._disconnect_scroll_sync()
         self._placeholder_label.setText(text)
         self._preview_stack.setCurrentWidget(self._placeholder_label)
 
@@ -745,6 +827,7 @@ class DiffTab(QWidget):
     ) -> None:
         """Populate either the side-by-side panes or the unified diff editor."""
         if self._preview_mode == "unified":
+            self._disconnect_scroll_sync()
             if registration.viewer_id != "text":
                 self._unified_banner.clear()
                 self._unified_banner.setVisible(False)
@@ -810,6 +893,68 @@ class DiffTab(QWidget):
             )
 
         self._preview_stack.setCurrentWidget(self._side_splitter)
+        self._update_scroll_sync()
+
+    def _disconnect_scroll_sync(self) -> None:
+        """Disconnect any linked Base/Target vertical scrollbars."""
+        if self._linked_scrollbars is None:
+            return
+        base_bar, target_bar = self._linked_scrollbars
+        with contextlib.suppress(RuntimeError, TypeError):
+            base_bar.valueChanged.disconnect(self._on_base_scroll_changed)
+        with contextlib.suppress(RuntimeError, TypeError):
+            target_bar.valueChanged.disconnect(self._on_target_scroll_changed)
+        self._linked_scrollbars = None
+
+    def _update_scroll_sync(self) -> None:
+        """Link Base and Target vertical scrollbars when both sides show text."""
+        self._disconnect_scroll_sync()
+        if (
+            self._preview_mode != "side_by_side"
+            or not self._sync_scroll_checkbox.isChecked()
+        ):
+            return
+        base_widget = self._base_pane.active_widget
+        target_widget = self._target_pane.active_widget
+        if not isinstance(base_widget, TextPreviewWidget) or not isinstance(
+            target_widget,
+            TextPreviewWidget,
+        ):
+            return
+        base_bar = base_widget.editor.verticalScrollBar()
+        target_bar = target_widget.editor.verticalScrollBar()
+        base_bar.valueChanged.connect(self._on_base_scroll_changed)
+        target_bar.valueChanged.connect(self._on_target_scroll_changed)
+        self._linked_scrollbars = (base_bar, target_bar)
+
+    @Slot(bool)
+    def _on_sync_scroll_toggled(self, _checked: bool) -> None:
+        """Reconnect or unlink synchronized scrolling when toggled by the user."""
+        self._update_scroll_sync()
+
+    @Slot(int)
+    def _on_base_scroll_changed(self, value: int) -> None:
+        """Mirror Base vertical scroll position into the Target text pane."""
+        if self._syncing_scroll or self._linked_scrollbars is None:
+            return
+        _base_bar, target_bar = self._linked_scrollbars
+        self._syncing_scroll = True
+        try:
+            target_bar.setValue(value)
+        finally:
+            self._syncing_scroll = False
+
+    @Slot(int)
+    def _on_target_scroll_changed(self, value: int) -> None:
+        """Mirror Target vertical scroll position into the Base text pane."""
+        if self._syncing_scroll or self._linked_scrollbars is None:
+            return
+        base_bar, _target_bar = self._linked_scrollbars
+        self._syncing_scroll = True
+        try:
+            base_bar.setValue(value)
+        finally:
+            self._syncing_scroll = False
 
     @Slot(str, object)
     def _on_preview_succeeded(self, job_id: str, result: object) -> None:
@@ -857,5 +1002,6 @@ class DiffTab(QWidget):
 
 __all__ = [
     "DiffTab",
+    "UnifiedDiffHighlighter",
     "build_unified_text_diff",
 ]

@@ -16,7 +16,11 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Qt, Signal, Slot
 from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox, QWidget
 
-from lotm_forge.core.errors import ArchiveValidationError, ForgeError
+from lotm_forge.core.errors import (
+    ArchiveNotFoundError,
+    ArchiveValidationError,
+    ForgeError,
+)
 from lotm_forge.core.settings import AppSettings
 from lotm_forge.core.write_guard import WritePathGuard
 from lotm_forge.ui.dialogs.overlay_dialog import OverlayConfigDialog, OverlayRequest
@@ -55,6 +59,8 @@ class OverlayController(QObject):
     overlay_reloaded : Signal(object, object)
         Emitted with ``(OverlayTab, OpenOverlayResult)`` when an existing
         overlay tab finishes reloading with an updated load order.
+    recent_overlays_changed : Signal()
+        Emitted whenever `settings.recent_overlays` is modified.
     settings_changed : Signal()
         Emitted whenever persisted settings fields are updated.
     log_message : Signal(str, str)
@@ -65,6 +71,7 @@ class OverlayController(QObject):
 
     overlay_opened = Signal(object)
     overlay_reloaded = Signal(object, object)
+    recent_overlays_changed = Signal()
     settings_changed = Signal()
     log_message = Signal(str, str)
     status_message = Signal(str, int)
@@ -88,6 +95,7 @@ class OverlayController(QObject):
 
         self._open_leases: dict[str, tuple[str, ...]] = {}
         self._reload_targets: dict[str, OverlayTab] = {}
+        self._directory_jobs: dict[str, Path] = {}
         self._job_labels: dict[str, str] = {}
         self._is_closing = False
 
@@ -130,6 +138,7 @@ class OverlayController(QObject):
             opening_leases=(),
             reload_target=None,
             remember_dir=folder,
+            recent_directory=folder,
         )
 
     def open_overlay_archives(
@@ -268,6 +277,7 @@ class OverlayController(QObject):
         opening_leases: tuple[str, ...],
         reload_target: OverlayTab | None,
         remember_dir: Path,
+        recent_directory: Path | None = None,
     ) -> JobHandle | None:
         """Wire signals, track opening leases, and submit `job` to `JobManager`."""
         queued = Qt.ConnectionType.QueuedConnection
@@ -281,12 +291,15 @@ class OverlayController(QObject):
             self._open_leases[job.job_id] = opening_leases
         if reload_target is not None:
             self._reload_targets[job.job_id] = reload_target
+        if recent_directory is not None:
+            self._directory_jobs[job.job_id] = recent_directory
 
         try:
             handle = self._job_manager.submit(job)
         except ForgeError as exc:
             self._job_labels.pop(job.job_id, None)
             self._reload_targets.pop(job.job_id, None)
+            self._directory_jobs.pop(job.job_id, None)
             leases = self._open_leases.pop(job.job_id, ())
             if leases:
                 self._write_guard.release_open_archives(leases)
@@ -310,6 +323,12 @@ class OverlayController(QObject):
             self._job_manager.request_close_session(result.session)
             return
 
+        recent_dir = self._directory_jobs.get(job_id)
+        if recent_dir is not None:
+            self._settings.add_recent_overlay(recent_dir)
+            self.recent_overlays_changed.emit()
+            self.settings_changed.emit()
+
         reload_target = self._reload_targets.get(job_id)
         summary = (
             f"Loaded '{result.session.source_label}' "
@@ -323,7 +342,7 @@ class OverlayController(QObject):
             self.overlay_opened.emit(result)
 
     @Slot(str, object)
-    def _on_open_failed(self, _job_id: str, error: object) -> None:
+    def _on_open_failed(self, job_id: str, error: object) -> None:
         """Log and display critical feedback when an overlay open job fails."""
         if self._is_closing:
             return
@@ -332,6 +351,12 @@ class OverlayController(QObject):
             if isinstance(error, ForgeError)
             else ForgeError("Failed to open overlay.", str(error))
         )
+        recent_dir = self._directory_jobs.get(job_id)
+        if recent_dir is not None and isinstance(forge_err, ArchiveNotFoundError):
+            self._settings.remove_recent_overlay(recent_dir)
+            self.recent_overlays_changed.emit()
+            self.settings_changed.emit()
+
         self.log_message.emit(str(forge_err), "ERROR")
         self.status_message.emit(forge_err.user_message, 5_000)
         self.show_error_dialog("Open Overlay Failed", forge_err)
@@ -347,6 +372,7 @@ class OverlayController(QObject):
         """Clean up overlay job tracking state and opening path leases."""
         self._job_labels.pop(job_id, None)
         self._reload_targets.pop(job_id, None)
+        self._directory_jobs.pop(job_id, None)
         leases = self._open_leases.pop(job_id, ())
         if leases:
             self._write_guard.release_open_archives(leases)

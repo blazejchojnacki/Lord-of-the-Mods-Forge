@@ -91,6 +91,12 @@ class OverwriteConflictDialog(QDialog):
         """Whether the detailed conflict table is currently expanded."""
         return not self._conflict_tree.isHidden()
 
+    def accept(self) -> None:
+        """Accept only when no destination directory collisions block extraction."""
+        if self._dir_collision_count > 0:
+            return
+        super().accept()
+
     def _build_ui(self) -> None:
         """Construct summary header, warning callout, conflict table, and buttons."""
         root_layout = QVBoxLayout(self)
@@ -177,6 +183,11 @@ class OverwriteConflictDialog(QDialog):
 
         button_box = QDialogButtonBox(self)
         self._overwrite_btn = QPushButton("Overwrite", self)
+        if self._dir_collision_count > 0:
+            self._overwrite_btn.setEnabled(False)
+            self._overwrite_btn.setToolTip(
+                "Remove or rename the conflicting directories before extracting.",
+            )
         cancel_btn = button_box.addButton(QDialogButtonBox.StandardButton.Cancel)
         button_box.addButton(
             self._overwrite_btn,

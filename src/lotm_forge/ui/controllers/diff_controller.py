@@ -14,13 +14,17 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, Signal, Slot
-from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox, QWidget
+from PySide6.QtWidgets import QDialog, QMessageBox, QWidget
 
 from lotm_forge.core.diff import DiffSummary
 from lotm_forge.core.errors import ArchiveValidationError, ForgeError
 from lotm_forge.core.settings import AppSettings
 from lotm_forge.core.write_guard import WritePathGuard
 from lotm_forge.ui.dialogs.compare_dialog import CompareArchivesDialog, CompareRequest
+from lotm_forge.ui.dialogs.export_patch_dialog import (
+    ExportPatchDialog,
+    ExportPatchRequest,
+)
 from lotm_forge.workers.diff_jobs import (
     CompareArchivesJob,
     CompareArchivesResult,
@@ -267,14 +271,18 @@ class DiffController(QObject):
         )
 
     def prompt_and_export_patch(self, summary: DiffSummary) -> JobHandle | None:
-        """Prompt for a destination `.big` file and export a delta patch."""
+        """Open `ExportPatchDialog` and export a delta patch if accepted."""
         if not summary.has_patchable_entries:
             return self.export_delta_patch(summary, Path("unused.big"))
 
-        dest_file = self.prompt_patch_output_file(summary)
-        if dest_file is None:
+        request = self.prompt_patch_request(summary)
+        if request is None:
             return None
-        return self.export_delta_patch(summary, dest_file)
+        return self.export_delta_patch(
+            summary,
+            request.output_file,
+            open_after_export=request.open_after_export,
+        )
 
     def prompt_compare_request(
         self,
@@ -292,22 +300,21 @@ class DiffController(QObject):
             return dialog.compare_request()
         return None
 
-    def prompt_patch_output_file(self, summary: DiffSummary) -> Path | None:
-        """Display a Save File chooser suggesting a default delta patch filename."""
-        default_name = f"{summary.target_path.stem}_patch.big"
+    def prompt_patch_request(self, summary: DiffSummary) -> ExportPatchRequest | None:
+        """Display `ExportPatchDialog` and return validated export parameters."""
         base_dir = (
             self._settings.last_patch_output_dir
             or self._settings.last_pack_output_dir
             or str(summary.target_path.parent)
         )
-        initial_path = str(Path(base_dir) / default_name) if base_dir else default_name
-        selected, _filter = QFileDialog.getSaveFileName(
-            self._dialog_parent,
-            "Export Delta Patch (.big)",
-            initial_path,
-            "BIG Archives (*.big);;All Files (*.*)",
+        dialog = ExportPatchDialog(
+            summary,
+            initial_output_dir=base_dir,
+            parent=self._dialog_parent,
         )
-        return Path(selected) if selected else None
+        if dialog.exec() == int(QDialog.DialogCode.Accepted):
+            return dialog.export_request()
+        return None
 
     def show_error_dialog(self, title: str, error: ForgeError) -> None:
         """Display a structured critical error dialog with expandable details."""

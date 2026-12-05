@@ -41,20 +41,30 @@ from lotm_forge import APP_NAME, __version__
 from lotm_forge.core import LOTM_VERSION
 from lotm_forge.core.errors import ForgeError, SettingsError
 from lotm_forge.core.paths import normalize_path_key
+from lotm_forge.core.session import ArchiveSessionProtocol
 from lotm_forge.core.settings import AppSettings, SettingsStore, get_logs_dir
 from lotm_forge.core.tree_builder import TreeNode
 from lotm_forge.core.write_guard import WritePathGuard
 from lotm_forge.workers.archive_jobs import (
-    ExtractableArchiveSession,
     OpenArchiveResult,
     PackCallable,
     SessionFactory,
 )
+from lotm_forge.workers.diff_jobs import (
+    CompareArchivesResult,
+    CompareCallable,
+    PatchCallable,
+)
 from lotm_forge.workers.job_manager import JobCategory, JobHandle, JobManager
+from lotm_forge.workers.overlay_jobs import OpenOverlayResult, OverlayFactory
 
 from .controllers.archive_controller import ArchiveController
+from .controllers.diff_controller import DiffController
+from .controllers.overlay_controller import OverlayController
 from .dialogs.preferences_dialog import PreferencesDialog, PreferencesResult
 from .views.archive_tab import ArchiveTab
+from .views.diff_tab import DiffTab
+from .views.overlay_tab import OverlayTab
 from .views.preview_registry import PreviewRegistry
 from .views.previews import create_default_preview_registry
 from .widgets.job_status_strip import JobStatusStrip
@@ -101,6 +111,12 @@ class MainWindow(QMainWindow):
         Optional archive session factory forwarded to `ArchiveController`.
     pack_fn : PackCallable | None, default=None
         Optional packer function forwarded to `ArchiveController`.
+    overlay_factory : OverlayFactory | None, default=None
+        Optional overlay factory forwarded to `OverlayController`.
+    compare_fn : CompareCallable | None, default=None
+        Optional comparison callable forwarded to `DiffController`.
+    patch_fn : PatchCallable | None, default=None
+        Optional patch export callable forwarded to `DiffController`.
     theme_applier : Callable[[str], None] | None, default=None
         Optional callback applying live theme updates; defaults to updating the
         running `QApplication` style and Win32 title bar.
@@ -117,6 +133,9 @@ class MainWindow(QMainWindow):
         write_guard: WritePathGuard | None = None,
         session_factory: SessionFactory | None = None,
         pack_fn: PackCallable | None = None,
+        overlay_factory: OverlayFactory | None = None,
+        compare_fn: CompareCallable | None = None,
+        patch_fn: PatchCallable | None = None,
         theme_applier: Callable[[str], None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
@@ -148,9 +167,28 @@ class MainWindow(QMainWindow):
             pack_fn=pack_fn,
             parent=self,
         )
+        self._overlay_controller = OverlayController(
+            self._job_manager,
+            self._settings,
+            write_guard=self._write_guard,
+            dialog_parent=self,
+            overlay_factory=overlay_factory,
+            parent=self,
+        )
+        self._diff_controller = DiffController(
+            self._job_manager,
+            self._settings,
+            write_guard=self._write_guard,
+            dialog_parent=self,
+            compare_fn=compare_fn,
+            patch_fn=patch_fn,
+            parent=self,
+        )
         self._tabs_by_key: dict[str, ArchiveTab] = {}
-        self._tab_leases: dict[str, str] = {}
-        self._closing_leases: list[tuple[str, ExtractableArchiveSession]] = []
+        self._tab_leases: dict[int, tuple[str, ...]] = {}
+        self._closing_leases: list[
+            tuple[tuple[str, ...], tuple[ArchiveSessionProtocol, ...]]
+        ] = []
         self._is_closing = False
 
         self.setWindowTitle(APP_NAME)
@@ -190,15 +228,37 @@ class MainWindow(QMainWindow):
         return self._controller
 
     @property
+    def overlay_controller(self) -> OverlayController:
+        """Workflow controller orchestrating `BigOverlay` load-order workflows."""
+        return self._overlay_controller
+
+    @property
+    def diff_controller(self) -> DiffController:
+        """Workflow controller orchestrating `BigDiff` comparison and patches."""
+        return self._diff_controller
+
+    @property
     def tab_widget(self) -> QTabWidget:
         """Central multi-archive `QTabWidget`."""
         return self._tab_widget
 
     @property
     def current_tab(self) -> ArchiveTab | None:
-        """Currently active `ArchiveTab`, or ``None`` if no archive is open."""
+        """Currently active `ArchiveTab` (including `OverlayTab`), or ``None``."""
         widget = self._tab_widget.currentWidget()
         return widget if isinstance(widget, ArchiveTab) else None
+
+    @property
+    def current_overlay_tab(self) -> OverlayTab | None:
+        """Currently active `OverlayTab`, or ``None`` if another tab is active."""
+        widget = self._tab_widget.currentWidget()
+        return widget if isinstance(widget, OverlayTab) else None
+
+    @property
+    def current_diff_tab(self) -> DiffTab | None:
+        """Currently active `DiffTab`, or ``None`` if another tab is active."""
+        widget = self._tab_widget.currentWidget()
+        return widget if isinstance(widget, DiffTab) else None
 
     @property
     def welcome_view(self) -> WelcomeView:
@@ -271,6 +331,31 @@ class MainWindow(QMainWindow):
         return self._pack_action
 
     @property
+    def open_overlay_dir_action(self) -> QAction:
+        """Action opening a directory of `.big` files as a SAGE overlay."""
+        return self._open_overlay_dir_action
+
+    @property
+    def open_custom_overlay_action(self) -> QAction:
+        """Action opening the custom overlay load-order builder dialog."""
+        return self._open_custom_overlay_action
+
+    @property
+    def compare_archives_action(self) -> QAction:
+        """Action opening the Compare BIG4 Archives dialog."""
+        return self._compare_action
+
+    @property
+    def edit_load_order_action(self) -> QAction:
+        """Action editing the load order of the active `OverlayTab`."""
+        return self._edit_load_order_action
+
+    @property
+    def export_patch_action(self) -> QAction:
+        """Action exporting a delta patch `.big` from the active `DiffTab`."""
+        return self._export_patch_action
+
+    @property
     def open_logs_action(self) -> QAction:
         """Action opening the runtime and crash logs directory."""
         return self._open_logs_action
@@ -316,12 +401,14 @@ class MainWindow(QMainWindow):
         output_dir: str | os.PathLike[str],
         *,
         filter_pattern: str = "",
+        check_overwrites: bool = True,
     ) -> JobHandle | None:
         """Delegate full or filtered archive extraction to `ArchiveController`."""
         return self._controller.extract_all(
             tab.session,
             output_dir,
             filter_pattern=filter_pattern,
+            check_overwrites=check_overwrites,
         )
 
     def extract_entry(
@@ -357,7 +444,7 @@ class MainWindow(QMainWindow):
 
     def close_tab_at(self, index: int) -> bool:
         """
-        Close the archive tab at `index` and safely release its session handle.
+        Close the workspace tab at `index` and safely release all session handles.
 
         Parameters
         ----------
@@ -370,34 +457,40 @@ class MainWindow(QMainWindow):
             ``True`` if a tab was closed, ``False`` if `index` is out of range.
         """
         widget = self._tab_widget.widget(index)
-        if not isinstance(widget, ArchiveTab):
+        if not isinstance(widget, (ArchiveTab, DiffTab)):
             return False
 
-        widget.cancel_pending_preview()
-        key = self._lookup_tab_key(widget)
-        if key is not None:
-            self._tabs_by_key.pop(key, None)
-            lease_id = self._tab_leases.pop(key, None)
-        else:
-            lease_id = None
+        widget.cancel_pending_work()
+        if isinstance(widget, ArchiveTab) and not isinstance(widget, OverlayTab):
+            key = self._lookup_tab_key(widget)
+            if key is not None:
+                self._tabs_by_key.pop(key, None)
+
+        lease_ids = self._tab_leases.pop(id(widget), ())
+        sessions = widget.owned_sessions()
+        label = widget.tab_title
 
         self._tab_widget.removeTab(index)
         widget.setParent(None)
         widget.deleteLater()
 
-        closed_now = self._job_manager.request_close_session(
-            widget.session,
-            cancel_active=True,
-        )
-        if closed_now:
-            if lease_id is not None:
-                self._write_guard.release_open_archive(lease_id)
-            self.append_log(f"Closed archive: {widget.session.source_label}")
+        all_closed_now = True
+        for session in sessions:
+            if not self._job_manager.request_close_session(
+                session,
+                cancel_active=True,
+            ):
+                all_closed_now = False
+
+        if all_closed_now:
+            if lease_ids:
+                self._write_guard.release_open_archives(lease_ids)
+            self.append_log(f"Closed workspace: {label}")
         else:
-            if lease_id is not None:
-                self._closing_leases.append((lease_id, widget.session))
+            if lease_ids:
+                self._closing_leases.append((lease_ids, sessions))
             self.append_log(
-                f"Closing '{widget.session.source_label}' after active jobs finish...",
+                f"Closing '{label}' after active jobs finish...",
             )
 
         if self._tab_widget.count() == 0:
@@ -442,6 +535,8 @@ class MainWindow(QMainWindow):
 
         self._is_closing = True
         self._controller.mark_closing()
+        self._overlay_controller.mark_closing()
+        self._diff_controller.mark_closing()
         self._capture_window_layout()
         self._save_settings()
         self.close_all_tabs()
@@ -548,6 +643,42 @@ class MainWindow(QMainWindow):
         self._open_action.setShortcut(QKeySequence.StandardKey.Open)
         self._open_action.triggered.connect(self._on_open_archive_dialog)
 
+        self._open_overlay_dir_action = QAction("Open Overlay &Folder...", self)
+        self._open_overlay_dir_action.setShortcut(QKeySequence("Ctrl+Shift+O"))
+        self._open_overlay_dir_action.setToolTip(
+            "Mount all .big files in a folder in alphabetical SAGE load order",
+        )
+        self._open_overlay_dir_action.triggered.connect(
+            self._on_open_overlay_dir_action,
+        )
+
+        self._open_custom_overlay_action = QAction("Open C&ustom Overlay...", self)
+        self._open_custom_overlay_action.setToolTip(
+            "Build a custom ordered stack of .big archives",
+        )
+        self._open_custom_overlay_action.triggered.connect(
+            self._on_open_custom_overlay_action,
+        )
+
+        self._compare_action = QAction("Co&mpare Archives...", self)
+        self._compare_action.setShortcut(QKeySequence("Ctrl+D"))
+        self._compare_action.setToolTip(
+            "Compare two .big archives and inspect added, modified, and removed files",
+        )
+        self._compare_action.triggered.connect(self._on_compare_archives_action)
+
+        self._edit_load_order_action = QAction("Overlay &Load Order...", self)
+        self._edit_load_order_action.setToolTip(
+            "Inspect or reorder the mounted archives in the active overlay tab",
+        )
+        self._edit_load_order_action.triggered.connect(self._on_edit_load_order_action)
+
+        self._export_patch_action = QAction("Export &Delta Patch (.big)...", self)
+        self._export_patch_action.setToolTip(
+            "Export added and modified entries from the active diff tab as a patch",
+        )
+        self._export_patch_action.triggered.connect(self._on_export_patch_action)
+
         self._preferences_action = QAction("&Preferences...", self)
         self._preferences_action.setShortcut(QKeySequence("Ctrl+,"))
         self._preferences_action.setToolTip(
@@ -603,6 +734,8 @@ class MainWindow(QMainWindow):
         menu_bar = self.menuBar()
         self._file_menu = menu_bar.addMenu("&File")
         self._file_menu.addAction(self._open_action)
+        self._file_menu.addAction(self._open_overlay_dir_action)
+        self._file_menu.addAction(self._open_custom_overlay_action)
         self._recent_menu = self._file_menu.addMenu("Open &Recent")
         self._rebuild_recent_menu()
         self._file_menu.addSeparator()
@@ -619,6 +752,11 @@ class MainWindow(QMainWindow):
         self._archive_menu.addAction(self._extract_all_action)
         self._archive_menu.addSeparator()
         self._archive_menu.addAction(self._pack_action)
+        self._archive_menu.addSeparator()
+        self._archive_menu.addAction(self._compare_action)
+        self._archive_menu.addAction(self._export_patch_action)
+        self._archive_menu.addSeparator()
+        self._archive_menu.addAction(self._edit_load_order_action)
 
         self._view_menu = menu_bar.addMenu("&View")
         self._view_menu.addAction(self._log_dock.toggleViewAction())
@@ -633,6 +771,8 @@ class MainWindow(QMainWindow):
         self._main_toolbar.setObjectName("mainToolbar")
         self._main_toolbar.setMovable(False)
         self._main_toolbar.addAction(self._open_action)
+        self._main_toolbar.addAction(self._open_overlay_dir_action)
+        self._main_toolbar.addAction(self._compare_action)
         self._main_toolbar.addSeparator()
         self._main_toolbar.addAction(self._extract_selected_action)
         self._main_toolbar.addAction(self._extract_all_action)
@@ -643,9 +783,15 @@ class MainWindow(QMainWindow):
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._main_toolbar)
 
     def _connect_components(self) -> None:
-        """Connect child chrome widgets and `ArchiveController` signals."""
+        """Connect child chrome widgets and workflow controller signals."""
         self._welcome_view.open_archive_requested.connect(
             self._on_open_archive_dialog,
+        )
+        self._welcome_view.open_overlay_requested.connect(
+            self._on_open_custom_overlay_action,
+        )
+        self._welcome_view.compare_archives_requested.connect(
+            self._on_compare_archives_action,
         )
         self._welcome_view.pack_directory_requested.connect(
             self._on_pack_directory_action,
@@ -670,6 +816,18 @@ class MainWindow(QMainWindow):
         self._controller.settings_changed.connect(self._save_settings)
         self._controller.log_message.connect(self._log_dock.append_log)
         self._controller.status_message.connect(self._on_status_message)
+
+        self._overlay_controller.overlay_opened.connect(self._on_overlay_opened)
+        self._overlay_controller.overlay_reloaded.connect(self._on_overlay_reloaded)
+        self._overlay_controller.settings_changed.connect(self._save_settings)
+        self._overlay_controller.log_message.connect(self._log_dock.append_log)
+        self._overlay_controller.status_message.connect(self._on_status_message)
+
+        self._diff_controller.diff_opened.connect(self._on_diff_opened)
+        self._diff_controller.open_path_requested.connect(self._on_open_path_requested)
+        self._diff_controller.settings_changed.connect(self._save_settings)
+        self._diff_controller.log_message.connect(self._log_dock.append_log)
+        self._diff_controller.status_message.connect(self._on_status_message)
 
     @Slot()
     def _on_toggle_tasks_dock(self) -> None:
@@ -698,6 +856,7 @@ class MainWindow(QMainWindow):
         self._settings.confirm_exit_with_active_jobs = (
             result.confirm_exit_with_active_jobs
         )
+        self._settings.safe_extraction = result.safe_extraction
 
         if theme_changed:
             self._apply_theme(result.theme)
@@ -714,12 +873,12 @@ class MainWindow(QMainWindow):
     @Slot()
     def _release_closed_session_leases(self) -> None:
         """Release open-archive guard leases whose deferred sessions have closed."""
-        remaining: list[tuple[str, ExtractableArchiveSession]] = []
-        for lease_id, session in self._closing_leases:
-            if session.closed:
-                self._write_guard.release_open_archive(lease_id)
+        remaining: list[tuple[tuple[str, ...], tuple[ArchiveSessionProtocol, ...]]] = []
+        for lease_ids, sessions in self._closing_leases:
+            if all(session.closed for session in sessions):
+                self._write_guard.release_open_archives(lease_ids)
             else:
-                remaining.append((lease_id, session))
+                remaining.append((lease_ids, sessions))
         self._closing_leases = remaining
 
     @Slot()
@@ -774,17 +933,28 @@ class MainWindow(QMainWindow):
             self.append_log(exc.user_message, level="WARNING")
 
     def _update_tab_actions(self) -> None:
-        """Sync tab-dependent actions and window title with the active tab."""
-        tab = self.current_tab
+        """Sync tab-dependent actions and window title with the active workspace tab."""
+        widget = self._tab_widget.currentWidget()
+        archive_tab = widget if isinstance(widget, ArchiveTab) else None
+        overlay_tab = widget if isinstance(widget, OverlayTab) else None
+        diff_tab = widget if isinstance(widget, DiffTab) else None
         has_tabs = self._tab_widget.count() > 0
-        self._close_tab_action.setEnabled(tab is not None)
-        self._close_all_action.setEnabled(has_tabs)
-        self._extract_all_action.setEnabled(tab is not None)
-        self._extract_selected_action.setEnabled(
-            tab is not None and tab.selected_node is not None,
+
+        self._close_tab_action.setEnabled(
+            isinstance(widget, (ArchiveTab, DiffTab)),
         )
-        if tab is not None:
-            self.setWindowTitle(f"{tab.session.source_label} — {APP_NAME}")
+        self._close_all_action.setEnabled(has_tabs)
+        self._extract_all_action.setEnabled(archive_tab is not None)
+        self._extract_selected_action.setEnabled(
+            archive_tab is not None and archive_tab.selected_node is not None,
+        )
+        self._edit_load_order_action.setEnabled(overlay_tab is not None)
+        self._export_patch_action.setEnabled(
+            diff_tab is not None and diff_tab.summary.has_patchable_entries,
+        )
+
+        if isinstance(widget, (ArchiveTab, DiffTab)):
+            self.setWindowTitle(f"{widget.tab_title} — {APP_NAME}")
         else:
             self.setWindowTitle(APP_NAME)
 
@@ -857,13 +1027,159 @@ class MainWindow(QMainWindow):
         tab.extract_requested.connect(self._on_tab_extract_requested)
         tab.extract_all_requested.connect(self._on_extract_all_action)
 
-        tab_index = self._tab_widget.addTab(tab, result.session.source_label)
-        self._tab_widget.setTabToolTip(tab_index, str(result.session.source_path))
+        tab_index = self._tab_widget.addTab(tab, tab.tab_title)
+        self._tab_widget.setTabToolTip(tab_index, tab.tab_tooltip)
         self._tabs_by_key[key] = tab
-        self._tab_leases[key] = lease_id
+        self._tab_leases[id(tab)] = (lease_id,)
         self._central_stack.setCurrentWidget(self._tab_widget)
         self._tab_widget.setCurrentIndex(tab_index)
         self._update_tab_actions()
+
+    @Slot(object)
+    def _on_overlay_opened(self, result: object) -> None:
+        """Attach a newly opened `BigOverlay` session as an `OverlayTab`."""
+        if not isinstance(result, OpenOverlayResult):
+            return
+        if self._is_closing:
+            self._job_manager.request_close_session(result.session)
+            return
+
+        try:
+            lease_ids = self._write_guard.acquire_open_archives(
+                result.session.mounted_archives,
+            )
+        except ForgeError as exc:
+            self._job_manager.request_close_session(result.session)
+            self.append_log(str(exc), level="ERROR")
+            self.statusBar().showMessage(exc.user_message, 5_000)
+            return
+
+        tab = OverlayTab(
+            result.session,
+            result.tree_root,
+            self._job_manager,
+            preview_registry=self._preview_registry,
+            parent=self._tab_widget,
+        )
+        tab.status_message.connect(self._on_tab_status_message)
+        tab.selection_changed.connect(self._on_tab_selection_changed)
+        tab.extract_requested.connect(self._on_tab_extract_requested)
+        tab.extract_all_requested.connect(self._on_extract_all_action)
+        tab.load_order_requested.connect(self._on_edit_load_order_action)
+        tab.open_source_archive_requested.connect(self._on_open_path_requested)
+
+        tab_index = self._tab_widget.addTab(tab, tab.tab_title)
+        self._tab_widget.setTabToolTip(tab_index, tab.tab_tooltip)
+        self._tab_leases[id(tab)] = lease_ids
+        self._central_stack.setCurrentWidget(self._tab_widget)
+        self._tab_widget.setCurrentIndex(tab_index)
+        self._update_tab_actions()
+
+    @Slot(object, object)
+    def _on_overlay_reloaded(self, target_tab: object, result: object) -> None:
+        """Swap an existing `OverlayTab`'s session and leases in-place."""
+        if not isinstance(target_tab, OverlayTab) or not isinstance(
+            result,
+            OpenOverlayResult,
+        ):
+            return
+
+        tab_index = self._tab_widget.indexOf(target_tab)
+        if self._is_closing or tab_index < 0:
+            self._job_manager.request_close_session(result.session)
+            return
+
+        try:
+            new_leases = self._write_guard.acquire_open_archives(
+                result.session.mounted_archives,
+            )
+        except ForgeError as exc:
+            self._job_manager.request_close_session(result.session)
+            self.append_log(str(exc), level="ERROR")
+            self.statusBar().showMessage(exc.user_message, 5_000)
+            return
+
+        old_session = target_tab.overlay_session
+        old_leases = self._tab_leases.get(id(target_tab), ())
+        target_tab.replace_overlay_session(result.session, result.tree_root)
+        self._tab_leases[id(target_tab)] = new_leases
+        self._tab_widget.setTabText(tab_index, target_tab.tab_title)
+        self._tab_widget.setTabToolTip(tab_index, target_tab.tab_tooltip)
+
+        closed_now = self._job_manager.request_close_session(
+            old_session,
+            cancel_active=True,
+        )
+        if closed_now:
+            if old_leases:
+                self._write_guard.release_open_archives(old_leases)
+        elif old_leases:
+            self._closing_leases.append((old_leases, (old_session,)))
+        self._update_tab_actions()
+
+    @Slot(object)
+    def _on_diff_opened(self, result: object) -> None:
+        """Attach a completed `BigDiff` comparison as a `DiffTab`."""
+        if not isinstance(result, CompareArchivesResult):
+            return
+        if self._is_closing:
+            self._job_manager.request_close_session(result.base_session)
+            self._job_manager.request_close_session(result.target_session)
+            return
+
+        try:
+            lease_ids = self._write_guard.acquire_open_archives(
+                (result.summary.base_path, result.summary.target_path),
+            )
+        except ForgeError as exc:
+            self._job_manager.request_close_session(result.base_session)
+            self._job_manager.request_close_session(result.target_session)
+            self.append_log(str(exc), level="ERROR")
+            self.statusBar().showMessage(exc.user_message, 5_000)
+            return
+
+        tab = DiffTab(
+            result.summary,
+            result.base_session,
+            result.target_session,
+            self._job_manager,
+            preview_registry=self._preview_registry,
+            parent=self._tab_widget,
+        )
+        tab.status_message.connect(self._on_tab_status_message)
+        tab.export_patch_requested.connect(self._on_export_patch_action)
+        tab.extract_version_requested.connect(self._on_diff_extract_version_requested)
+
+        tab_index = self._tab_widget.addTab(tab, tab.tab_title)
+        self._tab_widget.setTabToolTip(tab_index, tab.tab_tooltip)
+        self._tab_leases[id(tab)] = lease_ids
+        self._central_stack.setCurrentWidget(self._tab_widget)
+        self._tab_widget.setCurrentIndex(tab_index)
+        self._update_tab_actions()
+
+    @Slot(object, str)
+    def _on_diff_extract_version_requested(
+        self,
+        session: object,
+        entry_name: str,
+    ) -> None:
+        """Prompt for a file path and extract one side of a compared entry."""
+        diff_tab = self.current_diff_tab
+        if diff_tab is None or session not in (
+            diff_tab.base_session,
+            diff_tab.target_session,
+        ):
+            return
+        typed_session = (
+            diff_tab.base_session
+            if session is diff_tab.base_session
+            else diff_tab.target_session
+        )
+        default_name = entry_name.replace("\\", "/").rsplit("/", maxsplit=1)[-1]
+        dest_file = self._controller.prompt_extract_file(default_name)
+        if dest_file is None:
+            return
+        self._controller.extract_entry(typed_session, entry_name, dest_file)
 
     @Slot(object)
     def _on_open_path_requested(self, path: object) -> None:
@@ -891,6 +1207,38 @@ class MainWindow(QMainWindow):
     def _on_pack_directory_action(self) -> None:
         """Prompt for source/output paths and start a background directory pack."""
         self._controller.prompt_and_pack_directory()
+
+    @Slot()
+    def _on_open_overlay_dir_action(self) -> None:
+        """Prompt for a directory of `.big` files and open it as a SAGE overlay."""
+        self._overlay_controller.prompt_and_open_overlay_directory()
+
+    @Slot()
+    def _on_open_custom_overlay_action(self) -> None:
+        """Open the custom overlay builder dialog and mount the selected stack."""
+        self._overlay_controller.prompt_and_open_custom_overlay()
+
+    @Slot()
+    def _on_edit_load_order_action(self) -> None:
+        """Open the load-order dialog for the currently active `OverlayTab`."""
+        tab = self.current_overlay_tab
+        if tab is None:
+            return
+        self._overlay_controller.prompt_and_edit_load_order(tab)
+
+    @Slot()
+    def _on_compare_archives_action(self) -> None:
+        """Open `CompareArchivesDialog` pre-filled with currently open archives."""
+        open_paths = [tab.session.source_path for tab in self._tabs_by_key.values()]
+        self._diff_controller.prompt_and_compare_archives(open_archives=open_paths)
+
+    @Slot()
+    def _on_export_patch_action(self) -> None:
+        """Prompt for a destination `.big` and export a patch for the active diff."""
+        tab = self.current_diff_tab
+        if tab is None:
+            return
+        self._diff_controller.prompt_and_export_patch(tab.summary)
 
     @Slot()
     def _on_open_logs_folder(self) -> None:

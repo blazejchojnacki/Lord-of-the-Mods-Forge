@@ -62,3 +62,38 @@ QLabel#validationErrorLabel {
     padding: 5px 8px;
     color: #8c1d24;
 }
+
+QFrame#overlayInfoBar, QFrame#diffSummaryBar {
+    background-color: #f3f4f6;
+    border: 1px solid #d0d4da;
+    border-radius: 4px;
+}
+
+QLabel#overlaySummaryLabel, QLabel#diffHeaderLabel, QLabel#diffPaneTitleLabel {
+    font-weight: 600;
+    color: #1e2024;
+}
+
+QPushButton#diffAddedToggle:checked {
+    background-color: #dff5e5;
+    border: 1px solid #2f9e44;
+    color: #185c27;
+}
+
+QPushButton#diffModifiedToggle:checked {
+    background-color: #fff2d6;
+    border: 1px solid #d9822b;
+    color: #7a4500;
+}
+
+QPushButton#diffRemovedToggle:checked {
+    background-color: #fde7e9;
+    border: 1px solid #d64545;
+    color: #8a1c22;
+}
+
+QPushButton#diffUnchangedToggle:checked {
+    background-color: #e4eefc;
+    border: 1px solid #3574f0;
+    color: #174399;
+}

@@ -19,6 +19,7 @@ from .overlay_dialog import (
     OverlayRequest,
     validate_overlay_paths,
 )
+from .overwrite_conflict_dialog import OverwriteConflictDialog
 from .pack_dialog import (
     PackDirectoryDialog,
     PackRequest,
@@ -31,6 +32,7 @@ __all__ = [
     "CompareRequest",
     "OverlayConfigDialog",
     "OverlayRequest",
+    "OverwriteConflictDialog",
     "PackDirectoryDialog",
     "PackRequest",
     "PreferencesDialog",

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import contextlib
 import os
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, Signal, Slot
@@ -18,12 +20,16 @@ from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox, QWidget
 
 from lotm_forge.core.errors import ArchiveNotFoundError, ForgeError
 from lotm_forge.core.paths import normalize_path_key
+from lotm_forge.core.session import OverwriteEntryInfo
 from lotm_forge.core.settings import AppSettings
 from lotm_forge.core.tree_builder import TreeNode
 from lotm_forge.core.write_guard import WritePathGuard
+from lotm_forge.ui.dialogs.overwrite_conflict_dialog import OverwriteConflictDialog
 from lotm_forge.ui.dialogs.pack_dialog import PackDirectoryDialog, PackRequest
 from lotm_forge.ui.models.archive_tree_model import format_byte_size
 from lotm_forge.workers.archive_jobs import (
+    CheckOverwritesJob,
+    CheckOverwritesResult,
     ExtractableArchiveSession,
     ExtractArchiveJob,
     ExtractArchiveResult,
@@ -37,6 +43,17 @@ from lotm_forge.workers.archive_jobs import (
     SessionFactory,
 )
 from lotm_forge.workers.job_manager import JobHandle, JobManager
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingExtract:
+    """Extraction parameters awaiting overwrite-preflight completion."""
+
+    session: ExtractableArchiveSession
+    output_dir: Path
+    filter_pattern: str
+    label: str
+    write_lease_id: str
 
 
 class ArchiveController(QObject):
@@ -107,6 +124,7 @@ class ArchiveController(QObject):
         self._open_leases: dict[str, str] = {}
         self._opening_keys: set[str] = set()
         self._extract_jobs: dict[str, str] = {}
+        self._pending_preflights: dict[str, _PendingExtract] = {}
         self._pack_jobs: dict[str, bool] = {}
         self._write_leases: dict[str, str] = {}
         self._is_closing = False
@@ -204,23 +222,29 @@ class ArchiveController(QObject):
         output_dir: str | os.PathLike[str],
         *,
         filter_pattern: str = "",
+        check_overwrites: bool = True,
     ) -> JobHandle | None:
         """
-        Submit a background extraction job for all or filtered archive entries.
+        Submit a background extraction job (with optional overwrite preflight).
 
         Parameters
         ----------
         session : ExtractableArchiveSession
-            Open archive session to lease during extraction.
+            Open archive or overlay session to lease during extraction.
         output_dir : str | os.PathLike[str]
             Target directory on disk.
         filter_pattern : str, default=""
             Optional glob filter restricting extracted entries.
+        check_overwrites : bool, default=True
+            When ``True``, scans `output_dir` asynchronously via
+            `CheckOverwritesJob` and prompts via `OverwriteConflictDialog`
+            before writing if existing paths would be overwritten.
 
         Returns
         -------
         JobHandle | None
-            Submitted `ExtractArchiveJob` handle, or ``None`` if blocked or failed.
+            Submitted `CheckOverwritesJob` or `ExtractArchiveJob` handle, or
+            ``None`` if blocked or submission failed.
         """
         dest_dir = Path(output_dir)
         label = filter_pattern if filter_pattern else session.source_label
@@ -236,10 +260,57 @@ class ArchiveController(QObject):
             self.show_error_dialog("Extraction Failed", exc)
             return None
 
+        if not check_overwrites:
+            return self._submit_extract_archive_job(
+                session,
+                dest_dir,
+                filter_pattern=filter_pattern,
+                label=label,
+                write_lease_id=write_lease_id,
+            )
+
+        preflight_job = CheckOverwritesJob(
+            session,
+            dest_dir,
+            filter_pattern=filter_pattern,
+        )
+        queued = Qt.ConnectionType.QueuedConnection
+        preflight_job.signals.succeeded.connect(self._on_preflight_succeeded, queued)
+        preflight_job.signals.failed.connect(self._on_preflight_failed, queued)
+        preflight_job.signals.finished.connect(self._on_preflight_finished, queued)
+
+        self._pending_preflights[preflight_job.job_id] = _PendingExtract(
+            session=session,
+            output_dir=dest_dir,
+            filter_pattern=filter_pattern,
+            label=label,
+            write_lease_id=write_lease_id,
+        )
+        try:
+            return self._job_manager.submit(preflight_job)
+        except ForgeError as exc:
+            self._pending_preflights.pop(preflight_job.job_id, None)
+            self._write_guard.release_write(write_lease_id)
+            self.log_message.emit(str(exc), "ERROR")
+            self.status_message.emit(exc.user_message, 5_000)
+            self.show_error_dialog("Extraction Failed", exc)
+            return None
+
+    def _submit_extract_archive_job(
+        self,
+        session: ExtractableArchiveSession,
+        dest_dir: Path,
+        *,
+        filter_pattern: str,
+        label: str,
+        write_lease_id: str,
+    ) -> JobHandle | None:
+        """Submit `ExtractArchiveJob` taking ownership of `write_lease_id`."""
         job = ExtractArchiveJob(
             session,
             dest_dir,
             filter_pattern=filter_pattern,
+            safe_mode=self._settings.safe_extraction,
         )
         queued = Qt.ConnectionType.QueuedConnection
         job.signals.succeeded.connect(self._on_extract_succeeded, queued)
@@ -512,6 +583,19 @@ class ArchiveController(QObject):
             return dialog.pack_request()
         return None
 
+    def confirm_overwrite_conflicts(
+        self,
+        output_dir: Path,
+        conflicts: Sequence[OverwriteEntryInfo],
+    ) -> bool:
+        """Display `OverwriteConflictDialog` and return whether the user confirmed."""
+        dialog = OverwriteConflictDialog(
+            output_dir,
+            conflicts,
+            parent=self._dialog_parent,
+        )
+        return dialog.exec() == int(QDialog.DialogCode.Accepted)
+
     def show_error_dialog(self, title: str, error: ForgeError) -> None:
         """Display a structured critical error dialog with expandable details."""
         box = QMessageBox(self._dialog_parent)
@@ -595,6 +679,61 @@ class ArchiveController(QObject):
         lease_id = self._open_leases.pop(job_id, None)
         if lease_id is not None:
             self._write_guard.release_open_archive(lease_id)
+
+    @Slot(str, object)
+    def _on_preflight_succeeded(self, job_id: str, result: object) -> None:
+        """Confirm any overwrite collisions and start the actual extraction job."""
+        pending = self._pending_preflights.pop(job_id, None)
+        if pending is None or not isinstance(result, CheckOverwritesResult):
+            if pending is not None:
+                self._write_guard.release_write(pending.write_lease_id)
+            return
+
+        if self._is_closing:
+            self._write_guard.release_write(pending.write_lease_id)
+            return
+
+        if result.conflicts and not self.confirm_overwrite_conflicts(
+            pending.output_dir,
+            result.conflicts,
+        ):
+            self._write_guard.release_write(pending.write_lease_id)
+            summary = f"Cancelled extracting '{pending.label}' (overwrite declined)."
+            self.log_message.emit(summary, "INFO")
+            self.status_message.emit(summary, 4_000)
+            return
+
+        self._submit_extract_archive_job(
+            pending.session,
+            pending.output_dir,
+            filter_pattern=pending.filter_pattern,
+            label=pending.label,
+            write_lease_id=pending.write_lease_id,
+        )
+
+    @Slot(str, object)
+    def _on_preflight_failed(self, job_id: str, error: object) -> None:
+        """Release write lease and report overwrite-preflight failures."""
+        pending = self._pending_preflights.pop(job_id, None)
+        if pending is not None:
+            self._write_guard.release_write(pending.write_lease_id)
+        if self._is_closing:
+            return
+        forge_err = (
+            error
+            if isinstance(error, ForgeError)
+            else ForgeError("Failed to inspect extraction destination.", str(error))
+        )
+        self.log_message.emit(str(forge_err), "ERROR")
+        self.status_message.emit(forge_err.user_message, 5_000)
+        self.show_error_dialog("Extraction Failed", forge_err)
+
+    @Slot(str)
+    def _on_preflight_finished(self, job_id: str) -> None:
+        """Release any remaining write lease if preflight ended via cancellation."""
+        pending = self._pending_preflights.pop(job_id, None)
+        if pending is not None:
+            self._write_guard.release_write(pending.write_lease_id)
 
     @Slot(str, object)
     def _on_extract_succeeded(self, job_id: str, result: object) -> None:

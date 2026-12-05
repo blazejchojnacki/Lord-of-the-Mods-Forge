@@ -9,6 +9,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from PySide6.QtCore import QAbstractItemModel, QModelIndex, QObject, Qt
 from PySide6.QtGui import QIcon, QStandardItem, QStandardItemModel
@@ -134,7 +136,7 @@ def test_archive_tree_model_data_roles_headers_and_navigation() -> None:
 
     assert model.root_node is root
     assert model.parent() is owner
-    assert model.columnCount() == len(ArchiveColumn)
+    assert model.columnCount() == 4
     assert model.rowCount() == 3
     assert model.hasChildren() is True
 
@@ -444,3 +446,127 @@ def test_filter_proxy_defensive_and_generic_model_fallbacks(
     valid_proxy_idx = proxy.index(0, 0)
     monkeypatch.setattr(proxy, "mapToSource", lambda _idx: QModelIndex())
     assert proxy.source_node_from_proxy_index(valid_proxy_idx) is None
+
+
+def test_archive_tree_model_overlay_columns_filters_and_sorting(
+    qtmodeltester: ModelTester,
+    tmp_path: Path,
+) -> None:
+    base_big = tmp_path / "01_base.big"
+    patch_big = tmp_path / "02_patch.big"
+    tree = build_archive_tree(
+        [
+            ArchiveEntryInfo(
+                "data\\ini\\weapon.ini",
+                200,
+                0x40,
+                source_archive=patch_big,
+                override_count=2,
+            ),
+            ArchiveEntryInfo(
+                "data\\ini\\armor.ini",
+                100,
+                0x80,
+                source_archive=base_big,
+                override_count=0,
+            ),
+            ArchiveEntryInfo(
+                "root_no_src.txt",
+                50,
+                0x10,
+                source_archive=None,
+                override_count=0,
+            ),
+        ],
+    )
+
+    model = ArchiveTreeModel(tree, show_overlay_columns=True)
+    assert model.show_overlay_columns is True
+    assert model.columnCount() == 6
+    assert model.headerData(
+        ArchiveColumn.SOURCE_ARCHIVE, Qt.Orientation.Horizontal
+    ) == ("Source Archive")
+    assert model.headerData(ArchiveColumn.OVERRIDES, Qt.Orientation.Horizontal) == (
+        "Overrides"
+    )
+    assert (
+        model.headerData(
+            ArchiveColumn.OVERRIDES,
+            Qt.Orientation.Horizontal,
+            Qt.ItemDataRole.TextAlignmentRole,
+        )
+        == Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+    )
+    assert model.headerData(6, Qt.Orientation.Horizontal) is None
+    _check_model(qtmodeltester, model)
+
+    # Verify overlay cell display, sort roles, and tooltips on folders & leaves.
+    data_idx = model.index(0, ArchiveColumn.NAME)
+    assert model.index(0, ArchiveColumn.SOURCE_ARCHIVE).data() == ""
+    assert model.index(0, ArchiveColumn.OVERRIDES).data() == ""
+    assert model.index(0, ArchiveColumn.SOURCE_ARCHIVE).data(ArchiveDataRole.SORT) == ""
+    assert model.index(0, ArchiveColumn.OVERRIDES).data(ArchiveDataRole.SORT) == -1
+
+    ini_idx = model.index(0, ArchiveColumn.NAME, data_idx)
+    armor_src = model.index(0, ArchiveColumn.SOURCE_ARCHIVE, ini_idx)
+    armor_ovr = model.index(0, ArchiveColumn.OVERRIDES, ini_idx)
+    weapon_src = model.index(1, ArchiveColumn.SOURCE_ARCHIVE, ini_idx)
+    weapon_ovr = model.index(1, ArchiveColumn.OVERRIDES, ini_idx)
+
+    assert armor_src.data() == "01_base.big"
+    assert armor_ovr.data() == ""
+    assert weapon_src.data() == "02_patch.big"
+    assert weapon_ovr.data() == "2"
+    assert weapon_src.data(ArchiveDataRole.SORT) == "02_patch.big"
+    assert weapon_ovr.data(ArchiveDataRole.SORT) == 2
+
+    weapon_tooltip = str(
+        model.index(1, ArchiveColumn.NAME, ini_idx).data(Qt.ItemDataRole.ToolTipRole),
+    )
+    assert f"Source: {patch_big}" in weapon_tooltip
+    assert "Overrides: 2" in weapon_tooltip
+
+    armor_tooltip = str(
+        model.index(0, ArchiveColumn.NAME, ini_idx).data(Qt.ItemDataRole.ToolTipRole),
+    )
+    assert f"Source: {base_big}" in armor_tooltip
+    assert "Overrides:" not in armor_tooltip
+
+    # Proxy overlay filters & sorting pass qtmodeltester and filter accurately.
+    proxy = ArchiveFilterProxyModel()
+    proxy.setSourceModel(model)
+    _check_model(qtmodeltester, proxy)
+
+    proxy.set_overridden_only(True)
+    proxy.set_overridden_only(True)  # idempotent no-op
+    assert _visible_child_names(proxy) == ["data"]
+    p_data = proxy.index(0, ArchiveColumn.NAME)
+    p_ini = proxy.index(0, ArchiveColumn.NAME, p_data)
+    assert _visible_child_names(proxy, p_ini) == ["weapon.ini"]
+
+    # Combined query + overridden_only.
+    proxy.set_search_query("armor")
+    assert proxy.rowCount() == 0
+    proxy.set_search_query("weapon")
+    assert proxy.rowCount() == 1
+    proxy.set_search_query("")
+    proxy.set_overridden_only(False)
+
+    # Source archive filter isolates entries by winning archive filename.
+    proxy.set_source_archive_filter("01_base.big")
+    proxy.set_source_archive_filter("01_base.big")  # idempotent no-op
+    p_data = proxy.index(0, ArchiveColumn.NAME)
+    p_ini = proxy.index(0, ArchiveColumn.NAME, p_data)
+    assert _visible_child_names(proxy, p_ini) == ["armor.ini"]
+    proxy.set_source_archive_filter("")
+
+    # Sort by Source Archive and Overrides columns.
+    proxy.sort(ArchiveColumn.SOURCE_ARCHIVE, Qt.SortOrder.DescendingOrder)
+    p_data = proxy.index(0, ArchiveColumn.NAME)
+    p_ini = proxy.index(0, ArchiveColumn.NAME, p_data)
+    assert _visible_child_names(proxy, p_ini) == ["weapon.ini", "armor.ini"]
+
+    proxy.sort(ArchiveColumn.OVERRIDES, Qt.SortOrder.AscendingOrder)
+    p_data = proxy.index(0, ArchiveColumn.NAME)
+    p_ini = proxy.index(0, ArchiveColumn.NAME, p_data)
+    assert _visible_child_names(proxy, p_ini) == ["armor.ini", "weapon.ini"]

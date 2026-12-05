@@ -36,6 +36,13 @@ from .job_manager import (
     JobSignals,
     ProgressThrottler,
 )
+from .overlay_jobs import (
+    OpenOverlayJob,
+    OpenOverlayResult,
+    OverlayFactory,
+    OverlaySource,
+    default_open_overlay,
+)
 
 __all__ = [
     "DEFAULT_PROGRESS_INTERVAL_SEC",
@@ -54,6 +61,10 @@ __all__ = [
     "JobSignals",
     "OpenArchiveJob",
     "OpenArchiveResult",
+    "OpenOverlayJob",
+    "OpenOverlayResult",
+    "OverlayFactory",
+    "OverlaySource",
     "PackCallable",
     "PackDirectoryJob",
     "PackDirectoryResult",
@@ -61,4 +72,5 @@ __all__ = [
     "ReadPreviewJob",
     "ReadPreviewResult",
     "SessionFactory",
+    "default_open_overlay",
 ]

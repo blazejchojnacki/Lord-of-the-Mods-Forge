@@ -22,6 +22,10 @@ from .errors import (
     OperationCancelledError,
     SettingsError,
 )
+from .overlay import (
+    BigOverlaySession,
+    OverlaySessionProtocol,
+)
 from .paths import (
     is_path_inside,
     is_same_or_nested_path,
@@ -80,8 +84,10 @@ __all__ = [
     "ArchiveSessionProtocol",
     "ArchiveValidationError",
     "BigArchiveSession",
+    "BigOverlaySession",
     "ForgeError",
     "OperationCancelledError",
+    "OverlaySessionProtocol",
     "OverwriteEntryInfo",
     "PreviewPayload",
     "ProgressCallback",

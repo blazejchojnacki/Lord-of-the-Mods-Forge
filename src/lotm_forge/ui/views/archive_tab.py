@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from lotm_forge.core.errors import ForgeError
-from lotm_forge.core.session import ArchiveEntryInfo
+from lotm_forge.core.session import ArchiveEntryInfo, ArchiveSessionProtocol
 from lotm_forge.core.tree_builder import TreeNode
 from lotm_forge.ui.models.archive_tree_model import (
     ArchiveColumn,
@@ -94,11 +94,13 @@ class ArchiveTab(QWidget):
         job_manager: JobManager,
         *,
         preview_registry: PreviewRegistry | None = None,
+        show_overlay_columns: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._session = session
         self._job_manager = job_manager
+        self._show_overlay_columns = show_overlay_columns
         self._preview_registry = (
             preview_registry
             if preview_registry is not None
@@ -110,17 +112,56 @@ class ArchiveTab(QWidget):
         self._active_preview_registration: PreviewRegistration | None = None
         self._viewers: dict[str, BasePreviewWidget] = {}
 
-        self._tree_model = ArchiveTreeModel(tree_root, parent=self)
+        self._tree_model = ArchiveTreeModel(
+            tree_root,
+            parent=self,
+            show_overlay_columns=show_overlay_columns,
+        )
         self._proxy_model = ArchiveFilterProxyModel(parent=self)
         self._proxy_model.setSourceModel(self._tree_model)
 
         self._build_ui()
-        self._show_placeholder(
-            f"Opened '{session.source_label}' — "
-            f"{tree_root.file_count:,} files "
-            f"({format_byte_size(tree_root.size)}).\n"
-            "Select a file in the tree to preview it.",
-        )
+        self._show_opened_placeholder(session, tree_root)
+
+    @property
+    def tab_title(self) -> str:
+        """Tab bar caption representing this workspace."""
+        return self._session.source_label
+
+    @property
+    def tab_tooltip(self) -> str:
+        """Hover tooltip shown on this workspace's tab bar item."""
+        return str(self._session.source_path)
+
+    def owned_sessions(self) -> tuple[ArchiveSessionProtocol, ...]:
+        """Return all archive sessions owned by this tab for safe close cleanup."""
+        return (self._session,)
+
+    def cancel_pending_work(self) -> None:
+        """Cancel any in-flight background reads initiated by this tab."""
+        self.cancel_pending_preview()
+
+    def replace_session_and_tree(
+        self,
+        session: ExtractableArchiveSession,
+        tree_root: TreeNode,
+    ) -> None:
+        """
+        Swap the backing session and rebuild the view in-place (e.g., overlay reload).
+
+        Parameters
+        ----------
+        session : ExtractableArchiveSession
+            Newly opened session replacing the current handle.
+        tree_root : TreeNode
+            Pre-built tree matching `session`.
+        """
+        self.cancel_pending_preview()
+        self._session = session
+        self._current_node = None
+        self._tree_model.set_root(tree_root)
+        self.selection_changed.emit(None)
+        self._show_opened_placeholder(session, tree_root)
 
     @property
     def session(self) -> ExtractableArchiveSession:
@@ -288,6 +329,17 @@ class ArchiveTab(QWidget):
         self._tree_view.setColumnWidth(ArchiveColumn.SIZE, 95)
         self._tree_view.setColumnWidth(ArchiveColumn.TYPE, 130)
         self._tree_view.setColumnWidth(ArchiveColumn.OFFSET, 100)
+        if self._show_overlay_columns:
+            header.setSectionResizeMode(
+                ArchiveColumn.SOURCE_ARCHIVE,
+                QHeaderView.ResizeMode.Interactive,
+            )
+            header.setSectionResizeMode(
+                ArchiveColumn.OVERRIDES,
+                QHeaderView.ResizeMode.Interactive,
+            )
+            self._tree_view.setColumnWidth(ArchiveColumn.SOURCE_ARCHIVE, 170)
+            self._tree_view.setColumnWidth(ArchiveColumn.OVERRIDES, 80)
 
         selection_model = self._tree_view.selectionModel()
         selection_model.currentChanged.connect(self._on_current_changed)
@@ -309,6 +361,20 @@ class ArchiveTab(QWidget):
         splitter.setStretchFactor(1, 4)
 
         root_layout.addWidget(splitter, stretch=1)
+        self._root_layout = root_layout
+
+    def _show_opened_placeholder(
+        self,
+        session: ExtractableArchiveSession,
+        tree_root: TreeNode,
+    ) -> None:
+        """Display the default summary placeholder for an opened session."""
+        self._show_placeholder(
+            f"Opened '{session.source_label}' — "
+            f"{tree_root.file_count:,} files "
+            f"({format_byte_size(tree_root.size)}).\n"
+            "Select a file in the tree to preview it.",
+        )
 
     def _copy_path(self, virtual_path: str) -> None:
         """Copy an archive entry's virtual path to the system clipboard."""

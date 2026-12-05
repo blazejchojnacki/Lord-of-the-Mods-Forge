@@ -10,6 +10,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 from .archive_tab import ArchiveTab
+from .overlay_tab import OverlayTab
 from .preview_registry import (
     BasePreviewWidget,
     PreviewFactory,
@@ -30,6 +31,7 @@ __all__ = [
     "ArchiveTab",
     "BasePreviewWidget",
     "HexPreviewWidget",
+    "OverlayTab",
     "PreviewFactory",
     "PreviewRegistration",
     "PreviewRegistry",

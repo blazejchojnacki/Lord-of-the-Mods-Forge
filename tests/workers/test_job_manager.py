@@ -678,3 +678,70 @@ def test_job_manager_cancel_session_jobs_ignores_stale_id(qtbot: QtBot) -> None:
     finally:
         release.set()
         manager.shutdown()
+
+
+def test_job_manager_multi_session_leases_and_deferred_close(
+    qtbot: QtBot,
+) -> None:
+    class _MultiSessionJob(BaseJob):
+        def __init__(
+            self,
+            sessions: tuple[_FakeSession, ...],
+            started_evt: threading.Event,
+            release_evt: threading.Event,
+            *,
+            primary: _FakeSession | None = None,
+        ) -> None:
+            super().__init__(
+                "multi-session read",
+                session=primary,
+                sessions=sessions,
+                category=JobCategory.BACKGROUND,
+            )
+            self._started = started_evt
+            self._release = release_evt
+
+        def execute(self) -> str:
+            self._started.set()
+            self._release.wait(timeout=5.0)
+            return "ok"
+
+    manager = JobManager(max_threads=1)
+    s1 = _FakeSession("base.big")
+    s2 = _FakeSession("target.big")
+    closed_session = _FakeSession("closed.big")
+    closed_session.close()
+    started = threading.Event()
+    release = threading.Event()
+
+    try:
+        # Submitting with one closed session fails atomically without leasing s1.
+        bad_job = _MultiSessionJob((s1, closed_session), started, release)
+        with pytest.raises(ArchiveIOError, match="closing or closed"):
+            manager.submit(bad_job)
+        assert manager.active_job_count(s1) == 0
+
+        # Deduplicates repeated session references cleanly.
+        job = _MultiSessionJob((s1, s2, s1), started, release, primary=s1)
+        assert job.session is s1
+        assert job.sessions == (s1, s2)
+
+        manager.submit(job)
+        assert started.wait(timeout=5.0)
+        assert manager.active_job_count(s1) == 1
+        assert manager.active_job_count(s2) == 1
+
+        # Requesting close on both defers until the multi-session job finishes.
+        assert manager.request_close_session(s1) is False
+        assert manager.request_close_session(s2) is False
+        assert s1.closed is False
+        assert s2.closed is False
+
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            release.set()
+        assert s1.closed is True
+        assert s2.closed is True
+        assert manager.active_job_count() == 0
+    finally:
+        release.set()
+        manager.shutdown()

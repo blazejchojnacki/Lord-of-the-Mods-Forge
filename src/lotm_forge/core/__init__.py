@@ -11,6 +11,14 @@ from __future__ import annotations
 
 from lotm import __version__ as LOTM_VERSION
 
+from .diff import (
+    BigDiffService,
+    DiffEntryInfo,
+    DiffStatus,
+    DiffSummary,
+    compare_archives,
+    create_delta_patch,
+)
 from .errors import (
     ArchiveError,
     ArchiveFormatError,
@@ -84,7 +92,11 @@ __all__ = [
     "ArchiveSessionProtocol",
     "ArchiveValidationError",
     "BigArchiveSession",
+    "BigDiffService",
     "BigOverlaySession",
+    "DiffEntryInfo",
+    "DiffStatus",
+    "DiffSummary",
     "ForgeError",
     "OperationCancelledError",
     "OverlaySessionProtocol",
@@ -98,6 +110,8 @@ __all__ = [
     "WritePathGuard",
     "WriteTargetKind",
     "build_archive_tree",
+    "compare_archives",
+    "create_delta_patch",
     "get_app_data_dir",
     "get_logs_dir",
     "is_path_inside",

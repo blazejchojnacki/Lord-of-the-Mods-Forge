@@ -14,7 +14,7 @@ import os
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 
@@ -208,6 +208,7 @@ class BaseJob(QRunnable):
         description: str,
         *,
         session: ArchiveSessionProtocol | None = None,
+        sessions: Sequence[ArchiveSessionProtocol] = (),
         category: JobCategory = JobCategory.USER,
         progress_interval_sec: float = DEFAULT_PROGRESS_INTERVAL_SEC,
         clock: Callable[[], float] | None = None,
@@ -216,7 +217,16 @@ class BaseJob(QRunnable):
         self.setAutoDelete(False)
         self._job_id = uuid.uuid4().hex
         self._description = description
-        self._session = session
+        unique_sessions: list[ArchiveSessionProtocol] = []
+        seen_ids: set[int] = set()
+        if session is not None:
+            seen_ids.add(id(session))
+            unique_sessions.append(session)
+        for extra in sessions:
+            if id(extra) not in seen_ids:
+                seen_ids.add(id(extra))
+                unique_sessions.append(extra)
+        self._sessions = tuple(unique_sessions)
         self._category = category
         self._cancel_token = CancelToken()
         self._signals = JobSignals()
@@ -237,8 +247,13 @@ class BaseJob(QRunnable):
 
     @property
     def session(self) -> ArchiveSessionProtocol | None:
-        """Archive session leased by this job, if any."""
-        return self._session
+        """Primary archive session leased by this job, if any."""
+        return self._sessions[0] if self._sessions else None
+
+    @property
+    def sessions(self) -> tuple[ArchiveSessionProtocol, ...]:
+        """All archive sessions leased by this job."""
+        return self._sessions
 
     @property
     def category(self) -> JobCategory:
@@ -365,7 +380,7 @@ class _RunningJob:
     """Internal tracking record keeping a submitted job alive until completion."""
 
     job: BaseJob
-    session: ArchiveSessionProtocol | None
+    sessions: tuple[ArchiveSessionProtocol, ...]
 
 
 @dataclass(slots=True)
@@ -600,20 +615,24 @@ class JobManager(QObject):
         if job.job_id in self._running_jobs:
             raise ValueError(f"Job '{job.job_id}' is already running.")
 
-        session = job.session
-        if session is not None:
+        sessions = job.sessions
+        for session in sessions:
             sid = id(session)
             lease = self._leases.get(sid)
             if session.closed or (lease is not None and lease.close_pending):
                 raise ArchiveIOError(
                     f"Archive '{session.source_label}' is closing or closed.",
                 )
+
+        for session in sessions:
+            sid = id(session)
+            lease = self._leases.get(sid)
             if lease is None:
                 lease = _SessionLease(session=session)
                 self._leases[sid] = lease
             lease.active_job_ids.add(job.job_id)
 
-        self._running_jobs[job.job_id] = _RunningJob(job=job, session=session)
+        self._running_jobs[job.job_id] = _RunningJob(job=job, sessions=sessions)
 
         queued = Qt.ConnectionType.QueuedConnection
         job.signals.started.connect(self._on_job_started, queued)
@@ -805,8 +824,8 @@ class JobManager(QObject):
         if running is None:
             return
 
-        if running.session is not None:
-            sid = id(running.session)
+        for session in running.sessions:
+            sid = id(session)
             lease = self._leases.get(sid)
             if lease is not None:
                 lease.active_job_ids.discard(job_id)

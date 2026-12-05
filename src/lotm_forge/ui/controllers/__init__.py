@@ -10,9 +10,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 from .archive_controller import ArchiveController
+from .diff_controller import DiffController
 from .overlay_controller import OverlayController
 
 __all__ = [
     "ArchiveController",
+    "DiffController",
     "OverlayController",
 ]

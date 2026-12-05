@@ -10,6 +10,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 from .archive_tab import ArchiveTab
+from .diff_tab import DiffTab, build_unified_text_diff
 from .overlay_tab import OverlayTab
 from .preview_registry import (
     BasePreviewWidget,
@@ -30,12 +31,14 @@ __all__ = [
     "DEFAULT_TEXT_EXTENSIONS",
     "ArchiveTab",
     "BasePreviewWidget",
+    "DiffTab",
     "HexPreviewWidget",
     "OverlayTab",
     "PreviewFactory",
     "PreviewRegistration",
     "PreviewRegistry",
     "TextPreviewWidget",
+    "build_unified_text_diff",
     "create_default_preview_registry",
     "decode_preview_text",
     "format_hex_dump",

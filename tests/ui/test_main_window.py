@@ -24,6 +24,7 @@ import lotm_forge.app as app_module
 import lotm_forge.ui.controllers.archive_controller as controller_module
 import lotm_forge.ui.main_window as main_window_module
 from lotm_forge import APP_NAME
+from lotm_forge.core.diff import DiffEntryInfo, DiffStatus, DiffSummary
 from lotm_forge.core.errors import ArchiveNotFoundError, SettingsError
 from lotm_forge.core.session import (
     ArchiveEntryInfo,
@@ -43,7 +44,9 @@ from lotm_forge.ui.views.previews import (
     create_default_preview_registry,
 )
 from lotm_forge.workers.archive_jobs import OpenArchiveResult
+from lotm_forge.workers.diff_jobs import CompareArchivesResult
 from lotm_forge.workers.job_manager import BaseJob, JobCategory, JobManager
+from lotm_forge.workers.overlay_jobs import OpenOverlayResult, OverlaySource
 
 
 class _FakeWindowSession:
@@ -624,7 +627,7 @@ def test_main_window_deferred_close_with_active_job(
         extra_lease = window.write_guard.acquire_open_archive(
             still_open_session.source_path,
         )
-        window._closing_leases.append((extra_lease, still_open_session))
+        window._closing_leases.append(((extra_lease,), (still_open_session,)))
         window._release_closed_session_leases()
         assert window.write_guard.is_archive_open(still_open_session.source_path)
 
@@ -945,6 +948,292 @@ def test_main_window_file_dialog_welcome_buttons_and_drag_drop(
             window.dropEvent(good_drop)
         assert good_drop.isAccepted() is True
         assert window.tab_widget.count() == 2
+        window.close()
+    finally:
+        manager.shutdown()
+
+
+class _FakeWindowOverlaySession(_FakeWindowSession):
+    """OverlaySessionProtocol stand-in for MainWindow multi-tab integration tests."""
+
+    def __init__(
+        self,
+        mounted: tuple[Path, ...],
+        *,
+        source_dir: Path | None = None,
+    ) -> None:
+        super().__init__(source_dir if source_dir is not None else mounted[0].parent)
+        self._mounted = mounted
+        self._source_dir = source_dir
+
+    @property
+    def source_dir(self) -> Path | None:
+        return self._source_dir
+
+    @property
+    def mounted_archives(self) -> tuple[Path, ...]:
+        return self._mounted
+
+    @property
+    def source_label(self) -> str:
+        return f"Overlay ({len(self._mounted)} archives)"
+
+
+def test_main_window_overlay_and_diff_multi_tab_integration(
+    monkeypatch: pytest.MonkeyPatch,
+    qtbot: QtBot,
+    tmp_path: Path,
+) -> None:
+    _StubMessageBox.shown_errors.clear()
+    monkeypatch.setattr(controller_module, "QMessageBox", _StubMessageBox)
+
+    a = tmp_path / "01_base.big"
+    b = tmp_path / "02_patch.big"
+    c = tmp_path / "03_extra.big"
+    for p in (a, b, c):
+        p.write_bytes(b"BIG4")
+
+    summary = DiffSummary(
+        base_path=a.resolve(),
+        target_path=b.resolve(),
+        filter_pattern="",
+        entries=(
+            DiffEntryInfo(
+                "data\\ini\\weapon.ini",
+                DiffStatus.MODIFIED,
+                10,
+                20,
+                64,
+                64,
+            ),
+        ),
+        added_count=0,
+        modified_count=1,
+        removed_count=0,
+        unchanged_count=0,
+    )
+
+    def make_overlay(source: OverlaySource) -> _FakeWindowOverlaySession:
+        if isinstance(source, Path):
+            return _FakeWindowOverlaySession((a, b), source_dir=source)
+        return _FakeWindowOverlaySession(source)
+
+    def fake_compare(
+        _b: str | os.PathLike[str],
+        _t: str | os.PathLike[str],
+        *,
+        filter_pattern: str = "",
+    ) -> tuple[DiffSummary, _FakeWindowSession, _FakeWindowSession]:
+        return summary, _FakeWindowSession(a), _FakeWindowSession(b)
+
+    def fake_patch(
+        _b: str | os.PathLike[str],
+        _t: str | os.PathLike[str],
+        out: str | os.PathLike[str],
+        *,
+        filter_pattern: str = "",
+        progress_callback: ProgressCallback | None = None,
+    ) -> Path:
+        return Path(out).resolve()
+
+    store = SettingsStore(tmp_path / "settings.json")
+    manager = JobManager(max_threads=2)
+    window = MainWindow(
+        settings_store=store,
+        job_manager=manager,
+        session_factory=_FakeWindowSession,
+        overlay_factory=make_overlay,
+        compare_fn=fake_compare,
+        patch_fn=fake_patch,
+    )
+    qtbot.addWidget(window)
+
+    try:
+        assert window.overlay_controller is not None
+        assert window.diff_controller is not None
+        assert window.current_overlay_tab is None
+        assert window.current_diff_tab is None
+        assert window.edit_load_order_action.isEnabled() is False
+        assert window.export_patch_action.isEnabled() is False
+
+        # Safe no-ops when no overlay or diff tab is active.
+        window._on_edit_load_order_action()
+        window._on_export_patch_action()
+        window._on_diff_extract_version_requested(None, "data\\a.ini")
+
+        # Action delegates for overlay directory, custom overlay, and compare dialogs.
+        dir_prompted: list[bool] = []
+        custom_prompted: list[bool] = []
+        cmp_prompted: list[list[Path]] = []
+
+        def fake_prompt_dir() -> None:
+            dir_prompted.append(True)
+
+        def fake_prompt_custom() -> None:
+            custom_prompted.append(True)
+
+        def fake_prompt_compare(
+            *,
+            open_archives: list[Path] | tuple[Path, ...] = (),
+        ) -> None:
+            cmp_prompted.append(list(open_archives))
+
+        monkeypatch.setattr(
+            window.overlay_controller,
+            "prompt_and_open_overlay_directory",
+            fake_prompt_dir,
+        )
+        monkeypatch.setattr(
+            window.overlay_controller,
+            "prompt_and_open_custom_overlay",
+            fake_prompt_custom,
+        )
+        monkeypatch.setattr(
+            window.diff_controller,
+            "prompt_and_compare_archives",
+            fake_prompt_compare,
+        )
+        window.open_overlay_dir_action.trigger()
+        window.open_custom_overlay_action.trigger()
+        window.compare_archives_action.trigger()
+        assert dir_prompted == [True]
+        assert custom_prompted == [True]
+        assert cmp_prompted == [[]]
+
+        # Open an overlay tab -> holds multi-archive WritePathGuard leases.
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            window.overlay_controller.open_overlay_directory(tmp_path)
+        overlay_tab = window.current_overlay_tab
+        assert overlay_tab is not None
+        assert window.edit_load_order_action.isEnabled() is True
+        assert window.write_guard.is_archive_open(a) is True
+        assert window.write_guard.is_archive_open(b) is True
+
+        # Reload overlay tab in-place -> swaps leases cleanly and closes old session.
+        old_overlay_session = overlay_tab.overlay_session
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            window.overlay_controller.open_overlay_archives(
+                (b, c),
+                reload_target=overlay_tab,
+            )
+        assert old_overlay_session.closed is True
+        assert window.write_guard.is_archive_open(a) is False
+        assert window.write_guard.is_archive_open(b) is True
+        assert window.write_guard.is_archive_open(c) is True
+
+        # Deferred close on reload when old overlay session has an active job.
+        busy_old_session = overlay_tab.overlay_session
+        started = threading.Event()
+        release = threading.Event()
+        manager.submit(_BlockingSessionJob(busy_old_session, started, release))
+        assert started.wait(timeout=5.0)
+        reloaded_sess = _FakeWindowOverlaySession((a,))
+        window._on_overlay_reloaded(
+            overlay_tab,
+            OpenOverlayResult(reloaded_sess, [], build_archive_tree([])),
+        )
+        assert busy_old_session.closed is False
+        release.set()
+        qtbot.waitUntil(lambda: busy_old_session.closed, timeout=5_000)
+
+        # Open a DiffTab -> holds leases on both base and target archives.
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            window.diff_controller.compare_archives(a, b)
+        diff_tab = window.current_diff_tab
+        assert diff_tab is not None
+        assert window.export_patch_action.isEnabled() is True
+        assert window.write_guard.is_archive_open(a) is True
+        assert window.write_guard.is_archive_open(b) is True
+
+        # Triggering export_patch_action delegates to DiffController.
+        export_called: list[DiffSummary] = []
+
+        def fake_export(s: DiffSummary) -> None:
+            export_called.append(s)
+
+        monkeypatch.setattr(
+            window.diff_controller,
+            "prompt_and_export_patch",
+            fake_export,
+        )
+        window.export_patch_action.trigger()
+        assert export_called == [summary]
+
+        # Extracting one side of a diff entry prompts and runs ExtractEntryJob.
+        extract_dest = tmp_path / "weapon_extracted.ini"
+        monkeypatch.setattr(
+            window.controller,
+            "prompt_extract_file",
+            lambda _name: None,
+        )
+        window._on_diff_extract_version_requested(
+            diff_tab.base_session,
+            "data\\ini\\weapon.ini",
+        )
+        monkeypatch.setattr(
+            window.controller,
+            "prompt_extract_file",
+            lambda _name: extract_dest,
+        )
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            window._on_diff_extract_version_requested(
+                diff_tab.target_session,
+                "data\\ini\\weapon.ini",
+            )
+
+        # Defensive branches: invalid payloads, write-blocked opens, closing window.
+        window._on_overlay_opened("invalid")
+        window._on_overlay_reloaded("not-a-tab", "invalid")
+        window._on_diff_opened("invalid")
+
+        block_path = tmp_path / "blocked_multi.big"
+        w_lease = window.write_guard.acquire_write(block_path, kind="file")
+        ov_blocked = _FakeWindowOverlaySession((block_path,))
+        window._on_overlay_opened(
+            OpenOverlayResult(ov_blocked, [], build_archive_tree([])),
+        )
+        assert ov_blocked.closed is True
+
+        ov_reload_blocked = _FakeWindowOverlaySession((block_path,))
+        window._on_overlay_reloaded(
+            overlay_tab,
+            OpenOverlayResult(ov_reload_blocked, [], build_archive_tree([])),
+        )
+        assert ov_reload_blocked.closed is True
+
+        diff_b = _FakeWindowSession(block_path)
+        diff_t = _FakeWindowSession(b)
+        blocked_summary = DiffSummary(block_path, b, "", (), 0, 0, 0, 0)
+        window._on_diff_opened(CompareArchivesResult(blocked_summary, diff_b, diff_t))
+        assert diff_b.closed is True
+        assert diff_t.closed is True
+        window.write_guard.release_write(w_lease)
+
+        # Close all mixed tabs -> releases every multi-archive lease.
+        window.close_all_tabs()
+        assert window.write_guard.open_archive_count == 0
+
+        # Late signals arriving while window is closing close sessions immediately.
+        window._is_closing = True
+        late_ov = _FakeWindowOverlaySession((a,))
+        window._on_overlay_opened(
+            OpenOverlayResult(late_ov, [], build_archive_tree([])),
+        )
+        assert late_ov.closed is True
+
+        late_ov2 = _FakeWindowOverlaySession((a,))
+        window._on_overlay_reloaded(
+            overlay_tab,
+            OpenOverlayResult(late_ov2, [], build_archive_tree([])),
+        )
+        assert late_ov2.closed is True
+
+        late_db = _FakeWindowSession(a)
+        late_dt = _FakeWindowSession(b)
+        window._on_diff_opened(CompareArchivesResult(summary, late_db, late_dt))
+        assert late_db.closed is True
+        assert late_dt.closed is True
+        window._is_closing = False
         window.close()
     finally:
         manager.shutdown()

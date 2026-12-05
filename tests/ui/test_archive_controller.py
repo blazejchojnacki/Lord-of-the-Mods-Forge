@@ -48,9 +48,12 @@ class _FakeControllerSession:
         self._path = path
         self._closed = False
         self.extract_calls: list[tuple[Path, str]] = []
+        self.extract_safe_modes: list[bool] = []
         self.extract_entry_calls: list[tuple[str, Path]] = []
         self.extract_error: Exception | None = None
         self.extract_entry_error: Exception | None = None
+        self.overwrite_conflicts: list[OverwriteEntryInfo] = []
+        self.overwrite_error: Exception | None = None
 
     @property
     def source_path(self) -> Path:
@@ -79,7 +82,9 @@ class _FakeControllerSession:
         *,
         filter_pattern: str = "",
     ) -> list[OverwriteEntryInfo]:
-        return []
+        if self.overwrite_error is not None:
+            raise self.overwrite_error
+        return list(self.overwrite_conflicts)
 
     def extract(
         self,
@@ -91,6 +96,7 @@ class _FakeControllerSession:
         safe_mode: bool = False,
     ) -> None:
         self.extract_calls.append((Path(output_dir), filter_pattern))
+        self.extract_safe_modes.append(safe_mode)
         if self.extract_error is not None:
             raise self.extract_error
 
@@ -364,22 +370,127 @@ def test_archive_controller_extract_and_pack_workflows(
             "lotm_forge.ui.controllers.archive_controller.QFileDialog.getExistingDirectory",
             staticmethod(lambda *_a, **_kw: str(out_dir)),
         )
-        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
-            assert controller.extract_node(session, dir_node) is not None
+        assert controller.extract_node(session, dir_node) is not None
+        qtbot.waitUntil(
+            lambda: (
+                not manager.has_active_jobs()
+                and not controller.write_guard.has_active_writes()
+            ),
+            timeout=5_000,
+        )
         assert session.extract_calls[-1] == (out_dir, "data\\*")
-        assert controller.write_guard.has_active_writes() is False
+        assert session.extract_safe_modes[-1] is True
 
-        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
-            assert controller.prompt_and_extract_all(session) is not None
+        assert controller.prompt_and_extract_all(session) is not None
+        qtbot.waitUntil(
+            lambda: (
+                not manager.has_active_jobs()
+                and not controller.write_guard.has_active_writes()
+            ),
+            timeout=5_000,
+        )
         assert session.extract_calls[-1] == (out_dir, "")
+
+        # Direct extract skipping overwrite preflight forwards safe_extraction=False.
+        settings.safe_extraction = False
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            assert (
+                controller.extract_all(session, out_dir, check_overwrites=False)
+                is not None
+            )
+        assert session.extract_safe_modes[-1] is False
         assert controller.write_guard.has_active_writes() is False
+        settings.safe_extraction = True
 
         # Extraction worker failure & closed-session submission failure.
         session.extract_error = ArchiveIOError("Disk full", "ENOSPC")
-        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
-            controller.extract_all(session, out_dir)
+        controller.extract_all(session, out_dir)
+        qtbot.waitUntil(
+            lambda: (
+                not manager.has_active_jobs()
+                and not controller.write_guard.has_active_writes()
+            ),
+            timeout=5_000,
+        )
         assert _StubErrorBox.shown[-1] == ("Extraction Failed", "Disk full", "ENOSPC")
+
+        # Overwrite preflight: declined vs confirmed vs error.
+        session.extract_error = None
+        conflict = OverwriteEntryInfo(
+            name="data\\ini\\weapon.ini",
+            size=64,
+            offset=32,
+            target_path=out_dir / "data" / "ini" / "weapon.ini",
+            existing_size=12,
+            is_directory=False,
+        )
+        session.overwrite_conflicts = [conflict]
+        confirm_answers = [False, True]
+        monkeypatch.setattr(
+            controller,
+            "confirm_overwrite_conflicts",
+            lambda _dir, _conflicts: confirm_answers.pop(0),
+        )
+        prior_extract_count = len(session.extract_calls)
+        assert controller.extract_all(session, out_dir) is not None
+        qtbot.waitUntil(
+            lambda: (
+                not manager.has_active_jobs()
+                and not controller.write_guard.has_active_writes()
+            ),
+            timeout=5_000,
+        )
+        assert len(session.extract_calls) == prior_extract_count
+
+        assert controller.extract_all(session, out_dir) is not None
+        qtbot.waitUntil(
+            lambda: (
+                not manager.has_active_jobs()
+                and not controller.write_guard.has_active_writes()
+            ),
+            timeout=5_000,
+        )
+        assert len(session.extract_calls) == prior_extract_count + 1
+
+        session.overwrite_error = ArchiveIOError("Scan failed", "EACCES")
+        assert controller.extract_all(session, out_dir) is not None
+        qtbot.waitUntil(
+            lambda: (
+                not manager.has_active_jobs()
+                and not controller.write_guard.has_active_writes()
+            ),
+            timeout=5_000,
+        )
+        assert _StubErrorBox.shown[-1] == ("Extraction Failed", "Scan failed", "EACCES")
+        session.overwrite_error = None
+        session.overwrite_conflicts = []
+
+        # Defensive preflight slots (invalid payload, raw error, cancel cleanup).
+        controller._on_preflight_succeeded("missing", "ignored")
+        lease_a = controller.write_guard.acquire_write(out_dir, kind="directory")
+        controller._pending_preflights["p1"] = controller_module._PendingExtract(
+            session,
+            out_dir,
+            "",
+            "mod.big",
+            lease_a,
+        )
+        controller._on_preflight_succeeded("p1", "not-a-result")
         assert controller.write_guard.has_active_writes() is False
+
+        lease_b = controller.write_guard.acquire_write(out_dir, kind="directory")
+        controller._pending_preflights["p2"] = controller_module._PendingExtract(
+            session,
+            out_dir,
+            "",
+            "mod.big",
+            lease_b,
+        )
+        controller._on_preflight_finished("p2")
+        assert controller.write_guard.has_active_writes() is False
+
+        controller._on_preflight_failed("none", RuntimeError("raw preflight"))
+        assert _StubErrorBox.shown[-1][1] == "Failed to inspect extraction destination."
 
         controller._on_extract_succeeded("id", "ignored")
         controller._on_extract_failed("id", "plain extract err")
@@ -387,6 +498,7 @@ def test_archive_controller_extract_and_pack_workflows(
 
         session.close()
         assert controller.extract_all(session, out_dir) is None
+        assert controller.extract_all(session, out_dir, check_overwrites=False) is None
         assert controller.extract_entry(session, entry.name, out_file) is None
         assert controller.write_guard.has_active_writes() is False
 

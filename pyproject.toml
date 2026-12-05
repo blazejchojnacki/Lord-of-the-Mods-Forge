@@ -11,7 +11,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lotm-forge"
-version = "0.1.0"
+version = "0.2.0"
 description = "Desktop modding workbench for Battle for Middle-earth powered by Lord of the Mods (lotm)."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -42,7 +42,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "lord-of-the-mods>=0.6.0",
+    "lord-of-the-mods>=0.7.0",
     "PySide6-Essentials>=6.10.0",
 ]
 

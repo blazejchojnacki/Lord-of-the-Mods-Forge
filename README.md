@@ -12,19 +12,20 @@ Desktop modding workbench for EA *The Battle for Middle-earth* games, built with
 
 `lotm-forge` is designed as a modern, safe desktop replacement for legacy BIG archive tools such as FinalBIG, while serving as a modular foundation for broader BFME modding workflows powered by the C++20 `lotm` library.
 
-### v0.1.0 Scope (BIG Archive Workbench)
+### Current Scope (v0.2.0 — BIG Archive, Overlay & Diff Workbench)
 
 - **Archive Explorer:** Open and browse EA BIG4 (`.big`) archives in multi-tab workspaces through a sorted virtual directory tree with aggregated folder sizes, drag-and-drop support, Recent Files history, and live recursive substring/glob search.
-- **Zero-Disk Preview:** Inspect text (`.ini`, `.inc`, `.str`, `.wnd`, etc.) and binary assets directly from archive streams with configurable, memory-bounded preview caps and an extension-based preview registry.
-- **Safe Extraction:** Extract single files, virtual subdirectories, or entire archives on background worker threads with throttled progress reporting, cooperative cancellation, overlapping write protection (`WritePathGuard`), and `lotm` security guards (Zip-Slip, ADS, symlink, and Zip-Bomb protection). Single-entry extraction commits atomically; full and folder extractions stop cooperatively between chunks and may leave partially extracted files on disk until `lotm` adds transactional `safe_mode` rollback.
+- **SAGE Load-Order Overlays (`BigOverlay`):** Mount an entire game/mod directory in alphabetical SAGE load order (**File -> Open Overlay Folder...**, `Ctrl+Shift+O`) or assemble and reorder a custom `.big` stack (**File -> Open Custom Overlay...**). Inspect winning **Source Archive** and **Overrides** columns, filter by **Overridden only** or source archive, reload load orders in-place, and jump straight to any winning source `.big` archive.
+- **Archive Comparison & Delta Patcher (`BigDiff`):** Compare any two `.big` archives (**Archive -> Compare Archives...**, `Ctrl+D`) with categorized **Added**, **Modified**, **Removed**, and **Unchanged** filter chips, inline **Side-by-Side** and **Unified Diff** previews, per-version extraction, and one-click **Export Delta Patch (.big)...**.
+- **Zero-Disk Preview:** Inspect text (`.ini`, `.inc`, `.str`, `.wnd`, etc.) and binary assets directly from archive and overlay streams with configurable, memory-bounded preview caps and an extension-based preview registry.
+- **Transactional Safe Extraction & Overwrite Preflight:** Extract single files, virtual subdirectories, or entire archives/overlays on background worker threads with asynchronous overwrite conflict detection (`OverwriteConflictDialog` highlighting file and directory collisions), transactional `safe_mode` staging and rollback on cancel/error (enabled by default in Preferences), multi-path `WritePathGuard` conflict protection, and `lotm` security guards (Zip-Slip, ADS, reserved Windows device names, symlink, and Zip-Bomb protection).
 - **Directory Packing:** Pack mod workspaces into SAGE-compliant `.big` archives with inline path validation, existing-archive overwrite confirmation, open-archive overwrite protection, deterministic ASCII index ordering, and automatic post-pack opening.
-- **Background Tasks & Preferences:** Monitor concurrent user operations from the compact status strip or the expandable **Background Tasks** dock (`View -> Background Tasks`) with per-job progress bars and cancellation, and configure live dark/light theming, preview memory caps, and active-job exit confirmation via **Edit -> Preferences...** (`Ctrl+,`).
+- **Background Tasks & Preferences:** Monitor concurrent user operations from the compact status strip or the expandable **Background Tasks** dock (`View -> Background Tasks`) with per-job progress bars and cancellation, and configure live dark/light theming, preview memory caps, transactional safe extraction, and active-job exit confirmation via **Edit -> Preferences...** (`Ctrl+,`).
 
 ### Planned Modular Extensions
 
 See [ROADMAP.md](docs/ROADMAP.md) for the full versioned specification:
 
-- **v0.2.0 — Multi-Archive Workflows:** Load-order `BigOverlay` workspaces and visual `BigDiff` delta patch generation.
 - **v0.3.0 — Structured INI / INC / STR Workbench:** Selectable, collapsible, schema-validated draggable AST block editing, formatting, Undo/Redo/Revert, and zero-copy archive patching via `lotm.ini` and `lotm.pipeline`.
 - **v0.4.0 — Workspace Intelligence & Diagnostics:** Cross-file `#include`/`#define` exploration, construct and `.str` reference tracing, and SAGE diagnostics via `lotm.workspace`.
 - **v0.5.0 — SAGE Lua Workbench:** Standalone `.lua` and embedded `BeginScript ... EndScript` validation and formatting via upcoming `lotm.lua`.
@@ -34,20 +35,22 @@ See [ROADMAP.md](docs/ROADMAP.md) for the full versioned specification:
 
 The application is structured into three decoupled layers:
 
-- `src/lotm_forge/core/`: Pure-Python domain layer (zero Qt imports) wrapping `lotm.big`, unified OS/virtual path helpers (`paths.py`), virtual tree construction, concurrent write-conflict protection (`WritePathGuard`), typed error translation, and bounded atomic `%APPDATA%\lotm-forge` JSON settings.
-- `src/lotm_forge/workers/`: Qt concurrency boundary (`QThreadPool`) managing lock-free `lotm` archive session leases, deferred safe closing, `JobCategory` (`USER` vs. `BACKGROUND`) routing, cooperative cancellation, and throttled progress signals.
-- `src/lotm_forge/ui/`: Modular Qt Widgets shell separated into `models/` (virtualized tree and recursive filter/sort proxy), `views/` (archive tabs and pluggable preview registry), `dialogs/` (`PackDirectoryDialog`, `PreferencesDialog`), `widgets/` (`OutputLogDock`, `TasksDock`, `JobStatusStrip`, `WelcomeView`), and `controllers/` (`ArchiveController`).
+- `src/lotm_forge/core/`: Pure-Python domain layer (zero Qt imports) wrapping `lotm.big` (`BigArchiveSession`, `BigOverlaySession`, `BigDiffService`), unified OS/virtual path and extraction security helpers (`paths.py`), virtual tree construction, atomic multi-path write-conflict protection (`WritePathGuard`), typed error translation, and bounded atomic `%APPDATA%\lotm-forge` JSON settings.
+- `src/lotm_forge/workers/`: Qt concurrency boundary (`QThreadPool`) managing single- and multi-session lock-free `lotm` archive leases, deferred safe closing, `JobCategory` (`USER` vs. `BACKGROUND`) routing, cooperative cancellation, and throttled progress signals.
+- `src/lotm_forge/ui/`: Modular Qt Widgets shell separated into `models/` (virtualized 4/6-column archive tree, diff table, and filter/sort proxies), `views/` (`ArchiveTab`, `OverlayTab`, `DiffTab`, and pluggable preview registry), `dialogs/` (`PackDirectoryDialog`, `OverlayConfigDialog`, `CompareArchivesDialog`, `OverwriteConflictDialog`, `PreferencesDialog`), `widgets/` (`OutputLogDock`, `TasksDock`, `JobStatusStrip`, `WelcomeView`), and `controllers/` (`ArchiveController`, `OverlayController`, `DiffController`).
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 | :--- | :--- |
 | `Ctrl+O` | Open `.big` archive(s) |
+| `Ctrl+Shift+O` | Open directory as a SAGE `.big` overlay |
+| `Ctrl+D` | Compare two `.big` archives (`BigDiff`) |
 | `Ctrl+,` | Open Preferences dialog |
 | `Ctrl+E` | Extract selected file or virtual folder |
-| `Ctrl+Shift+E` | Extract entire active archive |
+| `Ctrl+Shift+E` | Extract entire active archive or overlay |
 | `Ctrl+P` | Pack directory into `.big` archive |
-| `Ctrl+W` / `Ctrl+F4` | Close active archive tab |
+| `Ctrl+W` / `Ctrl+F4` | Close active workspace tab |
 | `Ctrl+Q` | Exit application |
 
 ## Download and Run (Windows Standalone)
@@ -62,7 +65,7 @@ For end users on Windows 10 / 11 (x64) without a Python environment:
 
 - Windows 10 / 11 (x64)
 - Python 3.12+
-- `lord-of-the-mods >= 0.6.0` (installed from PyPI)
+- `lord-of-the-mods >= 0.7.0` (installed from PyPI)
 - `PySide6-Essentials >= 6.10.0`
 
 ## Development Installation

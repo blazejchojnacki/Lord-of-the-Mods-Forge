@@ -5,6 +5,32 @@ All notable changes to the Lord of the Mods Forge (`lotm-forge`) project will be
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-05
+
+### Added
+- **Multi-Archive `BigOverlay` Workspaces (`lotm.big.BigOverlay`)**:
+  - Pure-Python `BigOverlaySession` (`core/overlay.py`) wrapping `lotm.big.BigOverlay.from_directory` and `from_archives` with winning-entry previews, overwrite preflight scans, and direct or transactional `safe_mode` winning-entry extraction.
+  - Background `OpenOverlayJob` (`workers/overlay_jobs.py`) with `CancelToken` checkpoints and leak-free `BaseException` handle cleanup.
+  - Extended `ArchiveTreeModel` and `ArchiveFilterProxyModel` with optional **Source Archive** and **Overrides** columns, **Overridden only** toggle, and **Source Archive** dropdown filtering.
+  - `OverlayTab`, `OverlayConfigDialog` (assemble and reorder SAGE `.big` load-order stacks), and `OverlayController` with in-place overlay reload and source-archive context-menu actions (`Open Source Archive`, `Copy Source Archive Path`).
+- **Archive Comparison & Delta Patcher (`lotm.big.BigDiff`)**:
+  - Pure-Python `BigDiffService`, `compare_archives`, `create_delta_patch`, and immutable `DiffSummary`/`DiffEntryInfo` snapshots (`core/diff.py`) resolving base and target sizes and signed byte deltas in a single pass.
+  - Multi-session `_SessionLease` tracking in `JobManager` and `BaseJob` so dual-archive workers safely lease and defer closing both sessions.
+  - Background `CompareArchivesJob`, `ReadDiffPreviewJob`, and `CreatePatchJob` (`workers/diff_jobs.py`).
+  - Virtualized `DiffTableModel`/`DiffFilterProxyModel`, `CompareArchivesDialog` (open-archive pre-fill, swap, glob filter, inline validation), `DiffTab` (category count toggles, **Side-by-Side** `PreviewRegistry` preview, **Unified Diff** text mode, context-menu version extraction, and one-click **Export Delta Patch (.big)...**), and `DiffController`.
+- **Transactional Safe Extraction & Overwrite Preflight (`lotm >= 0.7.0`)**:
+  - `OverwriteEntryInfo`, `BigArchiveSession.find_overwrites`, and `BigArchiveSession.extract(..., safe_mode=...)` backed by `lotm` v0.7.0 transactional staging and rollback.
+  - Pure-Python `validate_extract_target` (`core/paths.py`) enforcing Zip-Slip, drive/ADS, reserved Windows device name, trailing dot/space, staging-prefix, symlink, and containment checks for overlay extraction.
+  - Atomic multi-path `WritePathGuard.acquire_open_archives` / `release_open_archives` protecting all mounted overlay archives and both sides of an active diff against overwrite.
+  - `CheckOverwritesJob` preflight and `OverwriteConflictDialog` with expandable conflict table and explicit directory-collision warnings.
+  - `AppSettings.safe_extraction` (enabled by default) with a **Preferences** toggle (`Edit -> Preferences...`, `Ctrl+,`).
+- **Multi-Tab MainWindow & Dual-Theme Polish**:
+  - Generalized `MainWindow` to host `ArchiveTab`, `OverlayTab`, and `DiffTab` workspaces uniformly with multi-lease deferred teardown, **File -> Open Overlay Folder...** (`Ctrl+Shift+O`), **File -> Open Custom Overlay...**, **Archive -> Compare Archives...** (`Ctrl+D`), **Archive -> Export Delta Patch (.big)...**, **Archive -> Overlay Load Order...**, and quick-launch buttons on `WelcomeView`.
+  - Updated `dark.qss` and `light.qss` with high-contrast semantic rules for overlay bars, diff status toggle chips, and conflict banners.
+
+### Changed
+- Raised minimum `lord-of-the-mods` dependency floor from `>= 0.6.0` to `>= 0.7.0`.
+
 ## [0.1.0] - 2026-12-02
 
 ### Added
@@ -33,4 +59,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Known Limitations
 - Single-entry extraction (`ExtractEntryJob`) writes to a temporary file and commits atomically on completion. Multi-file directory/folder extraction (`ExtractArchiveJob`) stops cooperatively on cancellation and may leave partially extracted files on disk until `lotm` v0.7.0 introduces native C++ `safe_mode` rollback and overwrite detection.
 
+[0.2.0]: https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/releases/tag/v0.2.0
 [0.1.0]: https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/releases/tag/v0.1.0

@@ -9,10 +9,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+import tomllib
 from pathlib import Path
 
 import pytest
 
+from lotm_forge.core import LOTM_VERSION
 from lotm_forge.core.errors import (
     ArchiveIOError,
     ArchiveNotFoundError,
@@ -45,6 +47,19 @@ def _build_sample_archive(tmp_path: Path) -> tuple[Path, bytes]:
     assert archive_path.is_file()
     assert len(progress_events) > 0
     return archive_path, weapon_bytes
+
+
+def test_lotm_dependency_is_exact_pin_and_matches_runtime() -> None:
+    pyproject_path = Path(__file__).resolve().parent.parent / "pyproject.toml"
+    payload = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    dependencies = payload["project"]["dependencies"]
+    lotm_specs = [
+        dep for dep in dependencies if dep.lower().startswith("lord-of-the-mods")
+    ]
+    assert len(lotm_specs) == 1
+    assert lotm_specs[0].startswith("lord-of-the-mods==")
+    pinned_version = lotm_specs[0].split("==", maxsplit=1)[1]
+    assert pinned_version == LOTM_VERSION
 
 
 def test_lotm_pack_browse_preview_extract_and_close_contract(

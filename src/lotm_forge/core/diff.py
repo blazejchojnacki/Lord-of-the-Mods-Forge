@@ -215,16 +215,16 @@ def compare_archives(
                     target_offset=entry.offset,
                 ),
             )
-        for entry in native_result.modified:
-            base_match = base_lookup.get(entry.name.lower())
+        for mod_entry in native_result.modified:
+            base_match = base_lookup.get(mod_entry.name.lower())
             records.append(
                 DiffEntryInfo(
-                    name=entry.name,
+                    name=mod_entry.name,
                     status=DiffStatus.MODIFIED,
                     base_size=base_match.size if base_match is not None else None,
-                    target_size=entry.size,
+                    target_size=mod_entry.size,
                     base_offset=base_match.offset if base_match is not None else None,
-                    target_offset=entry.offset,
+                    target_offset=mod_entry.offset,
                 ),
             )
         for entry in native_result.removed:

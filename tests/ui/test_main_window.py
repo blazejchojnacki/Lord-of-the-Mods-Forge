@@ -983,6 +983,12 @@ class _FakeWindowOverlaySession(_FakeWindowSession):
     def source_label(self) -> str:
         return f"Overlay ({len(self._mounted)} archives)"
 
+    def resolve_override_chain(
+        self,
+        entry_name: str,
+    ) -> tuple[ArchiveEntryInfo, ...]:
+        return ()
+
 
 def test_main_window_overlay_and_diff_multi_tab_integration(
     monkeypatch: pytest.MonkeyPatch,
@@ -1028,6 +1034,7 @@ def test_main_window_overlay_and_diff_multi_tab_integration(
         _t: str | os.PathLike[str],
         *,
         filter_pattern: str = "",
+        progress_callback: ProgressCallback | None = None,
     ) -> tuple[DiffSummary, _FakeWindowSession, _FakeWindowSession]:
         return summary, _FakeWindowSession(a), _FakeWindowSession(b)
 

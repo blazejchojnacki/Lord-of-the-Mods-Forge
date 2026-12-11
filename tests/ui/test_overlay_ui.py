@@ -138,6 +138,12 @@ class _FakeOverlayTabSession:
     ) -> int:
         return 0
 
+    def resolve_override_chain(
+        self,
+        entry_name: str,
+    ) -> tuple[ArchiveEntryInfo, ...]:
+        return ()
+
 
 class _StubErrorBox:
     """Non-blocking QMessageBox stand-in recording critical popups."""

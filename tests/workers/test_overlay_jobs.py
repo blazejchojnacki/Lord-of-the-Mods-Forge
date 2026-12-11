@@ -116,6 +116,12 @@ class _FakeOverlaySession:
     ) -> int:
         return 0
 
+    def resolve_override_chain(
+        self,
+        entry_name: str,
+    ) -> tuple[ArchiveEntryInfo, ...]:
+        return ()
+
 
 def test_default_open_overlay_handles_directory_and_archive_tuple(
     tmp_path: Path,

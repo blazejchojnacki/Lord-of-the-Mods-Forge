@@ -655,6 +655,7 @@ def test_diff_controller_compare_patch_conflicts_and_closing(
         _t: str | os.PathLike[str],
         *,
         filter_pattern: str = "",
+        progress_callback: ProgressCallback | None = None,
     ) -> tuple[DiffSummary, _FakeDiffTabSession, _FakeDiffTabSession]:
         return (
             summary,

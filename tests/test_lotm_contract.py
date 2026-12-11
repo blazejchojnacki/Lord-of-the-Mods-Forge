@@ -1,6 +1,6 @@
 """
 @file tests/test_lotm_contract.py
-@brief Thin integration smoke test verifying the PyPI lotm 0.7.0 API contract.
+@brief Thin integration smoke test verifying the PyPI lotm 0.8.0 API contract.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods Forge (lotm-forge) project.
@@ -10,17 +10,21 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import tomllib
+import warnings
 from pathlib import Path
 
 import pytest
+from lotm.big import pack_to_memory
 
 from lotm_forge.core import LOTM_VERSION
+from lotm_forge.core.diff import compare_archives
 from lotm_forge.core.errors import (
     ArchiveIOError,
     ArchiveNotFoundError,
     ArchiveValidationError,
     OperationCancelledError,
 )
+from lotm_forge.core.overlay import BigOverlaySession
 from lotm_forge.core.session import BigArchiveSession, ProgressInfo, pack_directory
 
 
@@ -94,7 +98,10 @@ def test_lotm_pack_browse_preview_extract_and_close_contract(
         assert capped_preview.total_size == len(weapon_bytes)
         assert capped_preview.truncated is True
 
-        zero_preview = session.read_preview("readme.txt", max_bytes=0)
+        with warnings.catch_warnings(record=True) as caught_warnings:
+            warnings.simplefilter("always")
+            zero_preview = session.read_preview("readme.txt", max_bytes=0)
+        assert caught_warnings == []
         assert zero_preview.data == b""
         assert zero_preview.total_size == 11
         assert zero_preview.truncated is True
@@ -234,3 +241,74 @@ def test_lotm_find_overwrites_and_safe_mode_extraction_contract(
             safe_mode=True,
         )
         assert existing_weapon.read_bytes() == weapon_bytes
+
+
+def test_lotm_v080_overlay_and_diff_parity_contract(tmp_path: Path) -> None:
+    base_arc = tmp_path / "01_base.big"
+    patch_arc = tmp_path / "02_patch.big"
+    base_arc.write_bytes(
+        pack_to_memory(
+            {
+                "data/ini/weapon.ini": b"Damage = 10\n",
+                "data/ini/same.ini": b"Same = 1\n",
+            },
+        ),
+    )
+    patch_arc.write_bytes(
+        pack_to_memory(
+            {
+                "data/added.txt": b"new-content",
+                "data/ini/weapon.ini": b"Damage = 99\n" * 4,
+                "data/ini/same.ini": b"Same = 1\n",
+            },
+        ),
+    )
+
+    with BigOverlaySession.from_archives([base_arc, patch_arc]) as overlay:
+        chain = overlay.resolve_override_chain("data\\ini\\weapon.ini")
+        assert [item.source_archive for item in chain] == [
+            base_arc.resolve(),
+            patch_arc.resolve(),
+        ]
+        with warnings.catch_warnings(record=True) as caught_warnings:
+            warnings.simplefilter("always")
+            zero = overlay.read_preview("data\\added.txt", max_bytes=0)
+        assert caught_warnings == []
+        assert zero.data == b""
+        assert zero.truncated is True
+
+        capped = overlay.read_preview("data\\ini\\weapon.ini", max_bytes=12)
+        assert capped.data == b"Damage = 99\n"
+        assert capped.truncated is True
+
+        extract_dir = tmp_path / "ov_out"
+        (extract_dir / "data" / "ini").mkdir(parents=True)
+        (extract_dir / "data" / "ini" / "weapon.ini").write_bytes(b"existing")
+        conflicts = overlay.find_overwrites(extract_dir)
+        assert [c.name.lower() for c in conflicts] == ["data\\ini\\weapon.ini"]
+        overlay.extract(extract_dir, safe_mode=True)
+        assert (extract_dir / "data" / "ini" / "weapon.ini").read_bytes() == (
+            b"Damage = 99\n" * 4
+        )
+
+    events: list[ProgressInfo] = []
+
+    def _record_compare(info: ProgressInfo) -> bool:
+        events.append(info)
+        return True
+
+    summary, base_sess, target_sess = compare_archives(
+        base_arc,
+        patch_arc,
+        progress_callback=_record_compare,
+    )
+    try:
+        assert len(events) > 0
+        by_name = {entry.name.lower(): entry for entry in summary.entries}
+        mod = by_name["data\\ini\\weapon.ini"]
+        assert mod.base_size == len(b"Damage = 10\n")
+        assert mod.target_size == len(b"Damage = 99\n" * 4)
+        assert mod.size_delta == mod.target_size - mod.base_size
+    finally:
+        base_sess.close()
+        target_sess.close()

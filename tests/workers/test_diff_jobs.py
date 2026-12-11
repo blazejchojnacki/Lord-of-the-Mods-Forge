@@ -137,7 +137,7 @@ def test_diff_jobs_execute_synchronously_and_clean_up_on_cancel(
     cmp_job = CompareArchivesJob(
         base,
         target,
-        compare_fn=lambda _b, _t, *, filter_pattern="": (
+        compare_fn=lambda _b, _t, *, filter_pattern="", progress_callback=None: (
             summary,
             base_sess,
             target_sess,
@@ -162,6 +162,7 @@ def test_diff_jobs_execute_synchronously_and_clean_up_on_cancel(
         _t: str | os.PathLike[str],
         *,
         filter_pattern: str = "",
+        progress_callback: ProgressCallback | None = None,
     ) -> tuple[DiffSummary, _FakeDiffSession, _FakeDiffSession]:
         cancel_holder[0].cancel()
         return summary, c_base, c_target
@@ -292,6 +293,44 @@ def test_diff_jobs_async_with_job_manager(qtbot: QtBot, tmp_path: Path) -> None:
         assert isinstance(results[1], CreatePatchResult)
         assert len(progress_events) == 1
 
+        def fake_compare_with_progress(
+            _b: str | os.PathLike[str],
+            _t: str | os.PathLike[str],
+            *,
+            filter_pattern: str = "",
+            progress_callback: ProgressCallback | None = None,
+        ) -> tuple[DiffSummary, _FakeDiffSession, _FakeDiffSession]:
+            step = ProgressInfo("data\\ini\\weapon.ini", 5, 10, 5, 10)
+            if progress_callback is not None and not progress_callback(step):
+                raise OperationCancelledError("Cancelled compare.")
+            return (
+                _sample_summary(base, target),
+                _FakeDiffSession(base, b"old"),
+                _FakeDiffSession(target, b"new"),
+            )
+
+        cmp_progress_job = CompareArchivesJob(
+            base,
+            target,
+            compare_fn=fake_compare_with_progress,
+            progress_interval_sec=0.0,
+        )
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            manager.submit(cmp_progress_job)
+        assert isinstance(results[2], CompareArchivesResult)
+        assert len(progress_events) == 2
+
+        cmp_cancel_job = CompareArchivesJob(
+            base,
+            target,
+            compare_fn=fake_compare_with_progress,
+            progress_interval_sec=0.0,
+        )
+        cmp_cancel_job.cancel()
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            manager.submit(cmp_cancel_job)
+        assert len(cancelled) == 1
+
         def cancel_on_base(_name: str, _cap: int) -> PreviewPayload:
             cancel_preview.cancel()
             return PreviewPayload(data=b"old", total_size=3, truncated=False)
@@ -299,6 +338,6 @@ def test_diff_jobs_async_with_job_manager(qtbot: QtBot, tmp_path: Path) -> None:
         base_sess.on_read = cancel_on_base
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
             manager.submit(cancel_preview)
-        assert len(cancelled) == 1
+        assert len(cancelled) == 2
     finally:
         manager.shutdown()

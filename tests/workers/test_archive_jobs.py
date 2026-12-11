@@ -168,6 +168,25 @@ def test_archive_jobs_execute_synchronously(tmp_path: Path) -> None:
     preview_result = preview_job.execute()
     assert preview_result.entry_name == "readme.txt"
     assert preview_result.payload.data == b"Weapon Sword"
+    assert preview_result.prepared is None
+
+    prepared_job = ReadPreviewJob(
+        session,
+        "readme.txt",
+        max_bytes=64,
+        prepare_fn=lambda entry, payload: (entry.name, len(payload.data)),
+    )
+    prepared_res = prepared_job.execute()
+    assert prepared_res.prepared == ("readme.txt", 12)
+
+    explicit_prepared_job = ReadPreviewJob(
+        session,
+        "readme.txt",
+        max_bytes=64,
+        entry=ArchiveEntryInfo("readme.txt", 12, 192),
+        prepare_fn=lambda entry, _payload: entry.offset,
+    )
+    assert explicit_prepared_job.execute().prepared == 192
 
     extract_dir = tmp_path / "out_dir"
     check_job = CheckOverwritesJob(
@@ -555,6 +574,74 @@ def test_check_overwrites_job_success_and_cancellation(
         assert res.conflicts == (conflict,)
 
         session.on_find_overwrites = cancel_during_scan
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            manager.submit(cancel_job)
+        assert len(cancelled) == 1
+    finally:
+        manager.shutdown()
+
+
+def test_read_preview_job_runs_prepare_fn_and_checks_cancel(
+    qtbot: QtBot,
+    tmp_path: Path,
+) -> None:
+    session = _FakeExtractableSession(tmp_path / "mod.big")
+    explicit_entry = ArchiveEntryInfo("data\\ini\\weapon.ini", 12, 64)
+    seen: list[tuple[ArchiveEntryInfo, bytes]] = []
+
+    def prepare(entry: ArchiveEntryInfo, payload: PreviewPayload) -> dict[str, object]:
+        seen.append((entry, payload.data))
+        return {"entry": entry.name, "length": len(payload.data)}
+
+    manager = JobManager(max_threads=1)
+    results: list[object] = []
+    cancelled: list[str] = []
+    manager.job_succeeded.connect(lambda _jid, res: results.append(res))
+    manager.job_cancelled.connect(lambda _jid, reason: cancelled.append(reason))
+
+    try:
+        job_explicit = ReadPreviewJob(
+            session,
+            "data\\ini\\weapon.ini",
+            1024,
+            entry=explicit_entry,
+            prepare_fn=prepare,
+        )
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            manager.submit(job_explicit)
+        res_explicit = results[0]
+        assert isinstance(res_explicit, ReadPreviewResult)
+        assert res_explicit.prepared == {
+            "entry": "data\\ini\\weapon.ini",
+            "length": 12,
+        }
+        assert seen[0][0] == explicit_entry
+
+        # Synthesizes ArchiveEntryInfo when entry is omitted.
+        job_synth = ReadPreviewJob(
+            session,
+            "data\\ini\\weapon.ini",
+            1024,
+            prepare_fn=prepare,
+        )
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            manager.submit(job_synth)
+        assert seen[1][0] == ArchiveEntryInfo("data\\ini\\weapon.ini", 12, 0)
+
+        # Cancellation triggered inside prepare_fn emits cancelled.
+        def prepare_and_cancel(
+            _entry: ArchiveEntryInfo,
+            _payload: PreviewPayload,
+        ) -> object:
+            cancel_job.cancel()
+            return "ignored"
+
+        cancel_job = ReadPreviewJob(
+            session,
+            "data\\ini\\weapon.ini",
+            1024,
+            prepare_fn=prepare_and_cancel,
+        )
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
             manager.submit(cancel_job)
         assert len(cancelled) == 1

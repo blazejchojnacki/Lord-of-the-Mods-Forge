@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Multi-session `_SessionLease` tracking in `JobManager` and `BaseJob` so dual-archive workers safely lease and defer closing both sessions.
   - Background `CompareArchivesJob`, `ReadDiffPreviewJob`, and `CreatePatchJob` (`workers/diff_jobs.py`).
   - Virtualized `DiffTableModel`/`DiffFilterProxyModel`, `CompareArchivesDialog` (open-archive pre-fill, swap, glob filter, inline validation), `DiffTab` (category count toggles, **Side-by-Side** `PreviewRegistry` preview with toggleable synchronized vertical scrolling, syntax-highlighted **Unified Diff** text mode, context-menu version extraction, and one-click **Export Delta Patch (.big)...**), `ExportPatchDialog` (entry/size summary, removed-entry deletion notice, overwrite confirmation, and open-after-export option), and `DiffController`.
-- **Transactional Safe Extraction & Overwrite Preflight (`lotm >= 0.7.0`)**:
+- **Transactional Safe Extraction & Overwrite Preflight (`lotm == 0.7.0`)**:
   - `OverwriteEntryInfo`, `BigArchiveSession.find_overwrites`, and `BigArchiveSession.extract(..., safe_mode=...)` backed by `lotm` v0.7.0 transactional staging and rollback.
   - Pure-Python `validate_extract_target` (`core/paths.py`) enforcing Zip-Slip, drive/ADS, reserved Windows device name, trailing dot/space, staging-prefix, symlink, and containment checks for overlay extraction.
   - Atomic multi-path `WritePathGuard.acquire_open_archives` / `release_open_archives` protecting all mounted overlay archives and both sides of an active diff against overwrite.
@@ -30,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Updated `dark.qss` and `light.qss` with high-contrast semantic rules for overlay bars, diff status toggle chips, and conflict banners.
 
 ### Changed
-- Raised minimum `lord-of-the-mods` dependency floor from `>= 0.6.0` to `>= 0.7.0`.
+- Pinned exact `lord-of-the-mods==0.7.0` dependency (replacing `>= 0.6.0`) so each `lotm-forge` version binds deterministically to its tested `lotm` release.
 
 ## [0.1.0] - 2026-12-02
 

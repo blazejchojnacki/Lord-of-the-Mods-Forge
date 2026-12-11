@@ -21,7 +21,7 @@ Every upcoming milestone preserves the three-layer architecture established in v
 
 ## v0.2.0 — Multi-Archive Workflows (`BigOverlay` & `BigDiff`) (Delivered)
 
-- **Powered by:** `lotm.big` (`BigOverlay`, `BigOverlayEntry`, `BigDiff`, `BigDiffResult`, `BigOverwriteEntry`, `find_overwrites`, and `safe_mode` transactional extraction in `lotm >= 0.7.0`).
+- **Powered by:** `lotm.big` (`BigOverlay`, `BigOverlayEntry`, `BigDiff`, `BigDiffResult`, `BigOverwriteEntry`, `find_overwrites`, and `safe_mode` transactional extraction in `lotm == 0.7.0`).
 - **Delivered:**
   - `BigOverlaySession`, `OpenOverlayJob`, 6-column `ArchiveTreeModel` (**Source Archive** and **Overrides** columns + **Overridden only** / **Source** filters), `OverlayConfigDialog`, `OverlayTab` (with in-place load-order reload and source-archive quick open), and `OverlayController`.
   - `BigDiffService`, multi-session `JobManager` leases, `CompareArchivesJob`/`ReadDiffPreviewJob`/`CreatePatchJob`, `DiffTableModel`/`DiffFilterProxyModel`, `CompareArchivesDialog`, `DiffTab` (**Side-by-Side** + **Unified Diff** preview, version extraction, and one-click **Export Delta Patch (.big)...**), and `DiffController`.

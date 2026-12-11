@@ -65,7 +65,7 @@ For end users on Windows 10 / 11 (x64) without a Python environment:
 
 - Windows 10 / 11 (x64)
 - Python 3.12+
-- `lord-of-the-mods >= 0.7.0` (installed from PyPI)
+- `lord-of-the-mods == 0.7.0` (installed from PyPI; each `lotm-forge` release pins an exact tested `lotm` version)
 - `PySide6-Essentials >= 6.10.0`
 
 ## Development Installation

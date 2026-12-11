@@ -93,6 +93,8 @@ class StagedEntry:
 
 def _canonical_staged_key(virtual_path: str) -> tuple[str, str]:
     """Return `(case_folded_key, canonical_big4_path)` or raise validation error."""
+    if not virtual_path.strip():
+        raise ArchiveValidationError("Staged virtual entry path cannot be empty.")
     segments = normalize_virtual_path(virtual_path)
     if not segments:
         raise ArchiveValidationError("Staged virtual entry path cannot be empty.")

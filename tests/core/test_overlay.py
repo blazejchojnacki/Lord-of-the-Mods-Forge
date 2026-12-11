@@ -1,6 +1,6 @@
 """
 @file tests/core/test_overlay.py
-@brief Unit and lotm 0.7.0 contract tests for BigOverlaySession.
+@brief Unit and lotm 0.8.0 contract tests for BigOverlaySession.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods Forge (lotm-forge) project.
@@ -167,6 +167,17 @@ def test_overlay_from_directory_and_from_archives_contract(tmp_path: Path) -> No
         armor = by_name["data\\ini\\armor.ini"]
         assert armor.source_archive == base.resolve()
         assert armor.override_count == 0
+
+        # resolve_override_chain exposes full base-to-winner override history.
+        weapon_chain = session.resolve_override_chain("data\\ini\\weapon.ini")
+        assert len(weapon_chain) == 2
+        assert weapon_chain[0].source_archive == base.resolve()
+        assert weapon_chain[0].override_count == 0
+        assert weapon_chain[1].source_archive == patch.resolve()
+        assert weapon_chain[1].override_count == 1
+        assert len(session.resolve_override_chain("data\\ini\\armor.ini")) == 1
+        with pytest.raises(ArchiveNotFoundError):
+            session.resolve_override_chain("data\\missing.ini")
 
         # Previews read the winning payload with full, capped, and zero-byte modes.
         full = session.read_preview("data\\new.txt", max_bytes=128)
@@ -458,3 +469,20 @@ def test_overlay_error_translation_and_edge_branches(
     fake.closed = True
     session.close()
     assert overlay_module.BigOverlaySession is BigOverlaySession
+
+    # Construction failure closes the underlying overlay handle cleanly.
+    failing_fake = _FakeNativeOverlay([archive_path])
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            overlay_module,
+            "resolve_path",
+            lambda _p: (_ for _ in ()).throw(OSError("resolve boom")),
+        )
+        with pytest.raises(OSError, match="resolve boom"):
+            BigOverlaySession(
+                failing_fake,  # type: ignore[arg-type]
+                source_path=tmp_path,
+                source_dir=None,
+                label="Overlay: fail",
+            )
+    assert failing_fake.closed is True

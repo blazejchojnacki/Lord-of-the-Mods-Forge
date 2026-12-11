@@ -10,7 +10,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 import pytest
-from lotm.big import BigArchiveError, BigFormatError, BigSecurityError
+from lotm.big import (
+    BigArchiveError,
+    BigCancelledError,
+    BigEntryNotFoundError,
+    BigFormatError,
+    BigSecurityError,
+)
 
 from lotm_forge.core.errors import (
     ArchiveError,
@@ -62,6 +68,8 @@ def test_translate_cancelled_big_archive_error() -> None:
 @pytest.mark.parametrize(
     ("source_exc", "expected_type"),
     [
+        (BigCancelledError("native cancel"), OperationCancelledError),
+        (BigEntryNotFoundError("data\\missing.ini"), ArchiveNotFoundError),
         (BigSecurityError("zip-slip blocked"), ArchiveSecurityError),
         (BigFormatError("bad magic"), ArchiveFormatError),
         (FileNotFoundError("missing.big"), ArchiveNotFoundError),
@@ -75,7 +83,7 @@ def test_translate_cancelled_big_archive_error() -> None:
 )
 def test_translate_maps_native_and_stdlib_exceptions(
     source_exc: Exception,
-    expected_type: type[ArchiveError],
+    expected_type: type[ForgeError],
 ) -> None:
     with pytest.raises(expected_type) as exc_info:
         raise_translated_archive_error(source_exc, "process archive")

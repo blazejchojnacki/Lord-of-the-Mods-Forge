@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from lotm_forge.core.errors import ArchiveIOError
+from lotm_forge.core.errors import ArchiveIOError, ArchiveSecurityError
 from lotm_forge.core.paths import (
     is_path_inside,
     is_same_or_nested_path,
@@ -22,6 +22,7 @@ from lotm_forge.core.paths import (
     normalize_virtual_path,
     normalized_path_parts,
     resolve_path,
+    validate_extract_target,
 )
 
 
@@ -97,3 +98,81 @@ def test_is_path_inside_propagates_archive_io_error(
 )
 def test_normalize_virtual_path(raw_path: str, expected: tuple[str, ...]) -> None:
     assert normalize_virtual_path(raw_path) == expected
+
+
+def test_validate_extract_target_accepts_safe_relative_paths(tmp_path: Path) -> None:
+    out_dir = tmp_path / "extract_out"
+    target = validate_extract_target(out_dir, "data\\ini/weapon.ini")
+    assert target == (out_dir / "data" / "ini" / "weapon.ini").resolve()
+
+
+@pytest.mark.parametrize(
+    ("bad_path", "match"),
+    [
+        ("", "empty"),
+        ("   ", "empty"),
+        ("data\\weap\x00on.ini", "NUL"),
+        ("C:\\Windows\\system.ini", "drive prefix"),
+        ("data\\weapon.ini:ads", "NTFS stream"),
+        ("\\absolute\\file.ini", "absolute"),
+        ("/unix/file.ini", "absolute"),
+        ("\\\\server\\share\\file.ini", "absolute"),
+        ("data\\\\double.ini", "empty path segments"),
+        ("data\\trailing\\", "empty path segments"),
+        ("data\\..\\escape.ini", "traversal"),
+        (".\\current.ini", "traversal"),
+        ("data\\trailing_dot.", "trailing dot"),
+        ("data\\trailing_space ", "trailing dot"),
+        ("data\\CON", "reserved Windows device"),
+        ("data\\nul.ini", "reserved Windows device"),
+        ("data\\COM1.txt", "reserved Windows device"),
+        ("data\\lpt9", "reserved Windows device"),
+        (".lotm-forge-stage\\a.ini", "staging prefix"),
+        ("data\\.LOTM-FORGE-backup\\a.ini", "staging prefix"),
+    ],
+)
+def test_validate_extract_target_rejects_unsafe_paths(
+    tmp_path: Path,
+    bad_path: str,
+    match: str,
+) -> None:
+    with pytest.raises(ArchiveSecurityError, match=match):
+        validate_extract_target(tmp_path / "out", bad_path)
+
+
+def test_validate_extract_target_rejects_symlinks_and_escapes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    # Symlinked output_dir root is blocked.
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "is_symlink", lambda self: self == out_dir.resolve())
+        with pytest.raises(ArchiveSecurityError, match="symbolic link"):
+            validate_extract_target(out_dir, "data\\weapon.ini")
+
+    # Symlinked ancestor directory inside output_dir is blocked.
+    ancestor = (out_dir / "data").resolve()
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "is_symlink", lambda self: self == ancestor)
+        with pytest.raises(ArchiveSecurityError, match="symbolic link"):
+            validate_extract_target(out_dir, "data\\weapon.ini")
+
+    # Escape detected by final containment check (e.g., junction/reparse redirect).
+    outside = (tmp_path / "outside.ini").resolve()
+    real_resolve = resolve_path
+    calls = 0
+
+    def fake_resolve(path: str | os.PathLike[str]) -> Path:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return real_resolve(path)
+        return outside
+
+    with monkeypatch.context() as mp:
+        mp.setattr("lotm_forge.core.paths.resolve_path", fake_resolve)
+        with pytest.raises(ArchiveSecurityError, match="escapes"):
+            validate_extract_target(out_dir, "data\\weapon.ini")

@@ -23,6 +23,7 @@ import lotm_forge.ui.views.archive_tab as archive_tab_module
 from lotm_forge.core.errors import ArchiveIOError
 from lotm_forge.core.session import (
     ArchiveEntryInfo,
+    OverwriteEntryInfo,
     PreviewPayload,
     ProgressCallback,
 )
@@ -84,6 +85,14 @@ class _FakeTabSession:
             truncated=truncated,
         )
 
+    def find_overwrites(
+        self,
+        output_dir: str | os.PathLike[str],
+        *,
+        filter_pattern: str = "",
+    ) -> list[OverwriteEntryInfo]:
+        return []
+
     def extract(
         self,
         output_dir: str | os.PathLike[str],
@@ -91,6 +100,7 @@ class _FakeTabSession:
         filter_pattern: str = "",
         progress_callback: ProgressCallback | None = None,
         create_directories: bool = True,
+        safe_mode: bool = False,
     ) -> None:
         return None
 

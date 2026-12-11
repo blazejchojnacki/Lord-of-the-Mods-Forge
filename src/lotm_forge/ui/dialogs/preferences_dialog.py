@@ -55,12 +55,15 @@ class PreferencesResult:
         Memory cap in bytes for zero-disk binary hex previews.
     confirm_exit_with_active_jobs : bool
         Whether closing the window prompts when user operations are running.
+    safe_extraction : bool, default=True
+        Whether directory extractions use transactional safe mode with rollback.
     """
 
     theme: str
     preview_max_text_bytes: int
     preview_max_hex_bytes: int
     confirm_exit_with_active_jobs: bool
+    safe_extraction: bool = True
 
 
 def _clamp_kib(num_bytes: int, min_bytes: int, max_bytes: int) -> int:
@@ -98,6 +101,7 @@ class PreferencesDialog(QDialog):
             preview_max_text_bytes=settings.preview_max_text_bytes,
             preview_max_hex_bytes=settings.preview_max_hex_bytes,
             confirm_exit_with_active_jobs=settings.confirm_exit_with_active_jobs,
+            safe_extraction=settings.safe_extraction,
         )
 
     @property
@@ -121,6 +125,11 @@ class PreferencesDialog(QDialog):
         return self._confirm_exit_checkbox
 
     @property
+    def safe_extraction_checkbox(self) -> QCheckBox:
+        """Checkbox controlling transactional safe mode for directory extractions."""
+        return self._safe_extraction_checkbox
+
+    @property
     def button_box(self) -> QDialogButtonBox:
         """Dialog button box containing OK, Cancel, and Restore Defaults."""
         return self._button_box
@@ -141,6 +150,7 @@ class PreferencesDialog(QDialog):
             preview_max_text_bytes=self._text_limit_spin.value() * _BYTES_PER_KIB,
             preview_max_hex_bytes=self._hex_limit_spin.value() * _BYTES_PER_KIB,
             confirm_exit_with_active_jobs=self._confirm_exit_checkbox.isChecked(),
+            safe_extraction=self._safe_extraction_checkbox.isChecked(),
         )
 
     def restore_defaults(self) -> None:
@@ -150,6 +160,7 @@ class PreferencesDialog(QDialog):
             preview_max_text_bytes=DEFAULT_PREVIEW_MAX_TEXT_BYTES,
             preview_max_hex_bytes=DEFAULT_PREVIEW_MAX_HEX_BYTES,
             confirm_exit_with_active_jobs=True,
+            safe_extraction=True,
         )
 
     def _build_ui(self) -> None:
@@ -206,6 +217,11 @@ class PreferencesDialog(QDialog):
             "Confirm before exiting while operations are running",
             self,
         )
+        self._safe_extraction_checkbox = QCheckBox(
+            "Use transactional safe mode for directory extraction "
+            "(rollback on cancel or error)",
+            self,
+        )
 
         form.addRow("Theme:", self._theme_combo)
         form.addRow("Text preview limit:", text_row)
@@ -223,6 +239,7 @@ class PreferencesDialog(QDialog):
 
         root_layout.addLayout(form)
         root_layout.addWidget(self._confirm_exit_checkbox)
+        root_layout.addWidget(self._safe_extraction_checkbox)
         root_layout.addStretch(1)
         root_layout.addWidget(self._button_box)
 
@@ -233,6 +250,7 @@ class PreferencesDialog(QDialog):
         preview_max_text_bytes: int,
         preview_max_hex_bytes: int,
         confirm_exit_with_active_jobs: bool,
+        safe_extraction: bool,
     ) -> None:
         """Populate form widgets from explicit preference values."""
         index = self._theme_combo.findData(theme.strip().lower())
@@ -255,6 +273,7 @@ class PreferencesDialog(QDialog):
         self._on_hex_limit_changed(hex_kib)
 
         self._confirm_exit_checkbox.setChecked(confirm_exit_with_active_jobs)
+        self._safe_extraction_checkbox.setChecked(safe_extraction)
 
     @Slot(int)
     def _on_text_limit_changed(self, kib_value: int) -> None:

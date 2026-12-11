@@ -102,14 +102,22 @@ def test_welcome_view_emits_quick_action_signals(qtbot: QtBot) -> None:
     assert view.objectName() == "welcomeWidget"
 
     opened: list[bool] = []
+    overlaid: list[bool] = []
+    compared: list[bool] = []
     packed: list[bool] = []
     view.open_archive_requested.connect(lambda: opened.append(True))
+    view.open_overlay_requested.connect(lambda: overlaid.append(True))
+    view.compare_archives_requested.connect(lambda: compared.append(True))
     view.pack_directory_requested.connect(lambda: packed.append(True))
 
     view.open_button.click()
+    view.overlay_button.click()
+    view.compare_button.click()
     view.pack_button.click()
 
     assert opened == [True]
+    assert overlaid == [True]
+    assert compared == [True]
     assert packed == [True]
 
 

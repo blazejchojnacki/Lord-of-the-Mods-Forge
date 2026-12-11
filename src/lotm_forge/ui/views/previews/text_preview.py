@@ -116,6 +116,11 @@ class TextPreviewWidget(BasePreviewWidget):
         layout.addWidget(self._editor, stretch=1)
 
     @property
+    def editor(self) -> QPlainTextEdit:
+        """Underlying read-only text editor widget."""
+        return self._editor
+
+    @property
     def header_text(self) -> str:
         """Current metadata header text displayed above the preview."""
         return self._header_label.text()

@@ -270,6 +270,8 @@ def test_run_app_launches_window_opens_archives_and_cleans_up(
     monkeypatch.setenv("APPDATA", str(tmp_path))
     events: list[str] = []
     opened_paths: list[Path] = []
+    opened_overlays: list[Path] = []
+    opened_diffs: list[tuple[Path, Path]] = []
     applied_themes: list[str] = []
     title_bar_themes: list[str] = []
 
@@ -287,9 +289,19 @@ def test_run_app_launches_window_opens_archives_and_cleans_up(
         def processEvents(self) -> None:
             events.append("processEvents")
 
+    class _StubOverlayCtrl:
+        def open_overlay_directory(self, folder: Path) -> None:
+            opened_overlays.append(folder)
+
+    class _StubDiffCtrl:
+        def compare_archives(self, base: Path, target: Path) -> None:
+            opened_diffs.append((base, target))
+
     class _StubWindow:
         def __init__(self, *, settings_store: SettingsStore) -> None:
             self.settings_store = settings_store
+            self.overlay_controller = _StubOverlayCtrl()
+            self.diff_controller = _StubDiffCtrl()
             events.append(f"window:{settings_store.config_path.name}")
 
         def show(self) -> None:
@@ -344,12 +356,21 @@ def test_run_app_launches_window_opens_archives_and_cleans_up(
     store.save(AppSettings(theme="light"))
 
     archives = [tmp_path / "a.big", tmp_path / "b.big"]
-    code = run_app(archives, settings_store=store)
+    overlays = [tmp_path / "game_dir"]
+    diffs = [(tmp_path / "base.big", tmp_path / "target.big")]
+    code = run_app(
+        archives,
+        initial_overlays=overlays,
+        initial_diffs=diffs,
+        settings_store=store,
+    )
 
     assert code == 7
     assert applied_themes == ["light"]
     assert title_bar_themes == ["light"]
     assert opened_paths == archives
+    assert opened_overlays == overlays
+    assert opened_diffs == diffs
     assert events == [
         "appId",
         "setWindowIcon",

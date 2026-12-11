@@ -21,12 +21,14 @@ import lotm_forge.ui.controllers.archive_controller as controller_module
 from lotm_forge.core.errors import ArchiveIOError, ArchiveSecurityError
 from lotm_forge.core.session import (
     ArchiveEntryInfo,
+    OverwriteEntryInfo,
     PreviewPayload,
     ProgressCallback,
     ProgressInfo,
 )
 from lotm_forge.core.settings import SettingsStore
 from lotm_forge.core.tree_builder import TreeNode
+from lotm_forge.ui.dialogs.overwrite_conflict_dialog import OverwriteConflictDialog
 from lotm_forge.ui.main_window import MainWindow
 from lotm_forge.ui.models.archive_tree_model import ArchiveColumn
 from lotm_forge.ui.views.archive_tab import ArchiveTab
@@ -69,6 +71,14 @@ class _FakeExtractSession:
     def read_preview(self, entry_name: str, max_bytes: int) -> PreviewPayload:
         return PreviewPayload(data=b"Weapon Sword", total_size=12, truncated=False)
 
+    def find_overwrites(
+        self,
+        output_dir: str | os.PathLike[str],
+        *,
+        filter_pattern: str = "",
+    ) -> list[OverwriteEntryInfo]:
+        return []
+
     def extract(
         self,
         output_dir: str | os.PathLike[str],
@@ -76,6 +86,7 @@ class _FakeExtractSession:
         filter_pattern: str = "",
         progress_callback: ProgressCallback | None = None,
         create_directories: bool = True,
+        safe_mode: bool = False,
     ) -> None:
         self.extract_calls.append((Path(output_dir), filter_pattern))
         if self.extract_error is not None:
@@ -241,8 +252,15 @@ def test_extraction_actions_state_and_file_folder_all_flows(
             staticmethod(lambda *_args, **_kwargs: str(folder_dest)),
         )
         data_node = _select_node(tab, "data")
-        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
-            tab.extract_requested.emit(data_node)
+        tab.extract_requested.emit(data_node)
+        qtbot.waitUntil(
+            lambda: (
+                not manager.has_active_jobs()
+                and not window.write_guard.has_active_writes()
+                and len(session.extract_calls) == 1
+            ),
+            timeout=5_000,
+        )
 
         assert session.extract_calls[-1] == (folder_dest, "data\\*")
         assert "Extracted 'data\\*'" in window.log_text
@@ -253,8 +271,15 @@ def test_extraction_actions_state_and_file_folder_all_flows(
             "lotm_forge.ui.controllers.archive_controller.QFileDialog.getExistingDirectory",
             staticmethod(lambda *_args, **_kwargs: str(all_dest)),
         )
-        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
-            window.extract_all_action.trigger()
+        window.extract_all_action.trigger()
+        qtbot.waitUntil(
+            lambda: (
+                not manager.has_active_jobs()
+                and not window.write_guard.has_active_writes()
+                and len(session.extract_calls) == 2
+            ),
+            timeout=5_000,
+        )
 
         assert session.extract_calls[-1] == (all_dest, "")
         assert "Extracted 'bfme.big'" in window.log_text
@@ -352,8 +377,15 @@ def test_extraction_error_handling_and_closed_session_rejection(
             "Security check blocked extract.",
             "zip-slip detected",
         )
-        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
-            window.extract_all(tab, tmp_path / "blocked")
+        window.extract_all(tab, tmp_path / "blocked")
+        qtbot.waitUntil(
+            lambda: (
+                not manager.has_active_jobs()
+                and not window.write_guard.has_active_writes()
+                and len(_StubErrorDialog.shown) == 1
+            ),
+            timeout=5_000,
+        )
 
         assert len(_StubErrorDialog.shown) == 1
         title, text, detail = _StubErrorDialog.shown[0]
@@ -377,3 +409,58 @@ def test_extraction_error_handling_and_closed_session_rejection(
         window.close()
     finally:
         manager.shutdown()
+
+
+def test_overwrite_conflict_dialog_rendering_details_and_directory_warning(
+    qtbot: QtBot,
+    tmp_path: Path,
+) -> None:
+    out_dir = tmp_path / "dest"
+    file_conflict = OverwriteEntryInfo(
+        name="data\\ini\\weapon.ini",
+        size=256,
+        offset=64,
+        target_path=out_dir / "data" / "ini" / "weapon.ini",
+        existing_size=128,
+        is_directory=False,
+    )
+    dir_conflict = OverwriteEntryInfo(
+        name="readme.txt",
+        size=32,
+        offset=320,
+        target_path=out_dir / "readme.txt",
+        existing_size=0,
+        is_directory=True,
+    )
+
+    single_dlg = OverwriteConflictDialog(out_dir, [file_conflict])
+    qtbot.addWidget(single_dlg)
+    assert "1 existing item" in single_dlg.summary_text
+    assert single_dlg.has_directory_collisions is False
+    assert single_dlg.overwrite_button.isEnabled() is True
+    assert single_dlg.details_visible is False
+    assert single_dlg.conflict_tree.topLevelItemCount() == 1
+    single_dlg.toggle_details_button.click()
+    assert single_dlg.details_visible is True
+    assert single_dlg.toggle_details_button.text() == "Hide Conflicts"
+    single_dlg.toggle_details_button.click()
+    assert single_dlg.details_visible is False
+    assert single_dlg.toggle_details_button.text() == "Show Conflicts (1)"
+    single_dlg.overwrite_button.click()
+    assert single_dlg.result() == 1
+
+    multi_dlg = OverwriteConflictDialog(out_dir, [file_conflict, dir_conflict])
+    qtbot.addWidget(multi_dlg)
+    assert "2 existing items" in multi_dlg.summary_text
+    assert multi_dlg.has_directory_collisions is True
+    assert multi_dlg.overwrite_button.isEnabled() is False
+    assert "Remove or rename" in multi_dlg.overwrite_button.toolTip()
+    assert multi_dlg.conflict_tree.topLevelItem(1).text(2) == "[Directory]"
+
+    two_dir_dlg = OverwriteConflictDialog(out_dir, [dir_conflict, dir_conflict])
+    qtbot.addWidget(two_dir_dlg)
+    assert two_dir_dlg.has_directory_collisions is True
+    assert two_dir_dlg.overwrite_button.isEnabled() is False
+    # Programmatic accept is also blocked while directory collisions exist.
+    two_dir_dlg.accept()
+    assert two_dir_dlg.result() == 0

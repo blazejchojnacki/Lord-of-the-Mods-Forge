@@ -34,11 +34,17 @@ class WelcomeView(QWidget):
     ----------
     open_archive_requested : Signal()
         Emitted when the user clicks "Open Archive...".
+    open_overlay_requested : Signal()
+        Emitted when the user clicks "Open Overlay...".
+    compare_archives_requested : Signal()
+        Emitted when the user clicks "Compare Archives...".
     pack_directory_requested : Signal()
         Emitted when the user clicks "Pack Directory...".
     """
 
     open_archive_requested = Signal()
+    open_overlay_requested = Signal()
+    compare_archives_requested = Signal()
     pack_directory_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -53,8 +59,9 @@ class WelcomeView(QWidget):
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         subtitle = QLabel(
-            "Open an EA BIG4 (.big) archive, pack a mod directory, "
-            "or drag and drop .big files onto this window.",
+            "Open an EA BIG4 (.big) archive, mount a multi-archive overlay, "
+            "compare two archives, pack a mod directory, or drag and drop .big "
+            "files onto this window.",
             self,
         )
         subtitle.setObjectName("welcomeSubtitleLabel")
@@ -64,6 +71,12 @@ class WelcomeView(QWidget):
         self._open_button = QPushButton("Open Archive...", self)
         self._open_button.clicked.connect(self.open_archive_requested.emit)
 
+        self._overlay_button = QPushButton("Open Overlay...", self)
+        self._overlay_button.clicked.connect(self.open_overlay_requested.emit)
+
+        self._compare_button = QPushButton("Compare Archives...", self)
+        self._compare_button.clicked.connect(self.compare_archives_requested.emit)
+
         self._pack_button = QPushButton("Pack Directory...", self)
         self._pack_button.clicked.connect(self.pack_directory_requested.emit)
 
@@ -71,6 +84,8 @@ class WelcomeView(QWidget):
         btn_row.setSpacing(10)
         btn_row.addStretch(1)
         btn_row.addWidget(self._open_button)
+        btn_row.addWidget(self._overlay_button)
+        btn_row.addWidget(self._compare_button)
         btn_row.addWidget(self._pack_button)
         btn_row.addStretch(1)
 
@@ -85,6 +100,16 @@ class WelcomeView(QWidget):
     def open_button(self) -> QPushButton:
         """Quick-launch button for opening an archive."""
         return self._open_button
+
+    @property
+    def overlay_button(self) -> QPushButton:
+        """Quick-launch button for opening a multi-archive overlay."""
+        return self._overlay_button
+
+    @property
+    def compare_button(self) -> QPushButton:
+        """Quick-launch button for comparing two BIG4 archives."""
+        return self._compare_button
 
     @property
     def pack_button(self) -> QPushButton:

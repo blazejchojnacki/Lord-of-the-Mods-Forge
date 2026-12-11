@@ -1,6 +1,6 @@
 """
 @file tests/test_lotm_contract.py
-@brief Thin integration smoke test verifying the PyPI lotm 0.6.0 API contract.
+@brief Thin integration smoke test verifying the PyPI lotm 0.7.0 API contract.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods Forge (lotm-forge) project.
@@ -9,10 +9,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+import tomllib
 from pathlib import Path
 
 import pytest
 
+from lotm_forge.core import LOTM_VERSION
 from lotm_forge.core.errors import (
     ArchiveIOError,
     ArchiveNotFoundError,
@@ -45,6 +47,19 @@ def _build_sample_archive(tmp_path: Path) -> tuple[Path, bytes]:
     assert archive_path.is_file()
     assert len(progress_events) > 0
     return archive_path, weapon_bytes
+
+
+def test_lotm_dependency_is_exact_pin_and_matches_runtime() -> None:
+    pyproject_path = Path(__file__).resolve().parent.parent / "pyproject.toml"
+    payload = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    dependencies = payload["project"]["dependencies"]
+    lotm_specs = [
+        dep for dep in dependencies if dep.lower().startswith("lord-of-the-mods")
+    ]
+    assert len(lotm_specs) == 1
+    assert lotm_specs[0].startswith("lord-of-the-mods==")
+    pinned_version = lotm_specs[0].split("==", maxsplit=1)[1]
+    assert pinned_version == LOTM_VERSION
 
 
 def test_lotm_pack_browse_preview_extract_and_close_contract(
@@ -170,3 +185,52 @@ def test_lotm_cooperative_cancellation_contract(tmp_path: Path) -> None:
             tmp_path / "cancelled_pack.big",
             progress_callback=lambda _info: False,
         )
+
+
+def test_lotm_find_overwrites_and_safe_mode_extraction_contract(
+    tmp_path: Path,
+) -> None:
+    archive_path, weapon_bytes = _build_sample_archive(tmp_path)
+    out_dir = tmp_path / "safe_out"
+
+    with BigArchiveSession(archive_path) as session:
+        # Missing destination directory reports zero conflicts.
+        assert session.find_overwrites(out_dir) == []
+
+        # Create a file collision and a directory collision.
+        (out_dir / "data" / "ini").mkdir(parents=True)
+        existing_weapon = out_dir / "data" / "ini" / "weapon.ini"
+        existing_weapon.write_bytes(b"original-content")
+        (out_dir / "readme.txt").mkdir()
+
+        conflicts = session.find_overwrites(out_dir)
+        by_name = {item.name.lower(): item for item in conflicts}
+        assert set(by_name) == {"data\\ini\\weapon.ini", "readme.txt"}
+        assert by_name["data\\ini\\weapon.ini"].existing_size == len(
+            b"original-content",
+        )
+        assert by_name["data\\ini\\weapon.ini"].is_directory is False
+        assert by_name["readme.txt"].is_directory is True
+
+        # Filtered scan isolates only matching entries.
+        ini_conflicts = session.find_overwrites(out_dir, filter_pattern="data\\ini\\*")
+        assert len(ini_conflicts) == 1
+        assert ini_conflicts[0].name.lower() == "data\\ini\\weapon.ini"
+
+        # Transactional safe_mode rolls back cleanly when cancelled mid-extraction.
+        with pytest.raises(OperationCancelledError):
+            session.extract(
+                out_dir,
+                filter_pattern="data\\ini\\*",
+                progress_callback=lambda _info: False,
+                safe_mode=True,
+            )
+        assert existing_weapon.read_bytes() == b"original-content"
+
+        # Transactional safe_mode commits cleanly on completion.
+        session.extract(
+            out_dir,
+            filter_pattern="data\\ini\\*",
+            safe_mode=True,
+        )
+        assert existing_weapon.read_bytes() == weapon_bytes

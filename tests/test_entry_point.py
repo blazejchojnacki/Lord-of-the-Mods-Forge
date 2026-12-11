@@ -14,6 +14,7 @@ import faulthandler
 import io
 import logging
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -28,10 +29,25 @@ from lotm_forge.__main__ import (
 )
 
 
-def test_arg_parser_parses_debug_and_archives() -> None:
+def test_arg_parser_parses_debug_archives_overlays_and_diffs() -> None:
     parser = _build_arg_parser()
-    args = parser.parse_args(["--debug", "a.big", "b.big"])
+    args = parser.parse_args(
+        [
+            "--debug",
+            "--overlay",
+            "game_dir",
+            "--overlay",
+            "mod_dir",
+            "--diff",
+            "base.big",
+            "target.big",
+            "a.big",
+            "b.big",
+        ],
+    )
     assert args.debug is True
+    assert args.overlay == [Path("game_dir"), Path("mod_dir")]
+    assert args.diff == [[Path("base.big"), Path("target.big")]]
     assert args.archives == [Path("a.big"), Path("b.big")]
 
 
@@ -77,15 +93,35 @@ def test_configure_logging_handles_oserror_and_missing_stderr(
 
 
 def test_launch_gui_delegates_to_run_app(monkeypatch: pytest.MonkeyPatch) -> None:
-    received: list[list[Path]] = []
+    received: list[tuple[list[Path], list[Path], list[tuple[Path, Path]]]] = []
 
-    def fake_run_app(initial_archives: list[Path]) -> int:
-        received.append(list(initial_archives))
+    def fake_run_app(
+        initial_archives: Sequence[Path],
+        *,
+        initial_overlays: Sequence[Path] = (),
+        initial_diffs: Sequence[tuple[Path, Path]] = (),
+    ) -> int:
+        received.append(
+            (list(initial_archives), list(initial_overlays), list(initial_diffs)),
+        )
         return 42
 
     monkeypatch.setattr(app_module, "run_app", fake_run_app)
-    assert _launch_gui([Path("a.big"), Path("b.big")]) == 42
-    assert received == [[Path("a.big"), Path("b.big")]]
+    assert (
+        _launch_gui(
+            [Path("a.big"), Path("b.big")],
+            initial_overlays=[Path("mods")],
+            initial_diffs=[(Path("old.big"), Path("new.big"))],
+        )
+        == 42
+    )
+    assert received == [
+        (
+            [Path("a.big"), Path("b.big")],
+            [Path("mods")],
+            [(Path("old.big"), Path("new.big"))],
+        ),
+    ]
 
 
 def test_main_runs_and_cleans_up(
@@ -93,10 +129,17 @@ def test_main_runs_and_cleans_up(
     tmp_path: Path,
 ) -> None:
     monkeypatch.setenv("APPDATA", str(tmp_path))
-    launched: list[list[Path]] = []
+    launched: list[tuple[list[Path], list[Path], list[tuple[Path, Path]]]] = []
 
-    def fake_launch(initial_archives: list[Path]) -> int:
-        launched.append(initial_archives)
+    def fake_launch(
+        initial_archives: Sequence[Path],
+        *,
+        initial_overlays: Sequence[Path] = (),
+        initial_diffs: Sequence[tuple[Path, Path]] = (),
+    ) -> int:
+        launched.append(
+            (list(initial_archives), list(initial_overlays), list(initial_diffs)),
+        )
         return 0
 
     monkeypatch.setattr(main_module, "_launch_gui", fake_launch)
@@ -108,9 +151,24 @@ def test_main_runs_and_cleans_up(
             with contextlib.suppress(OSError, ValueError):
                 faulthandler.enable(file=sys.stderr, all_threads=True)
         had_fault_before = faulthandler.is_enabled()
-        exit_code = main(["mod.big"])
+        exit_code = main(
+            [
+                "--overlay",
+                "game",
+                "--diff",
+                "v1.big",
+                "v2.big",
+                "mod.big",
+            ],
+        )
         assert exit_code == 0
-        assert launched == [[Path("mod.big")]]
+        assert launched == [
+            (
+                [Path("mod.big")],
+                [Path("game")],
+                [(Path("v1.big"), Path("v2.big"))],
+            ),
+        ]
         assert faulthandler.is_enabled() is had_fault_before
 
         # Keeps faulthandler disabled when it was disabled before main().

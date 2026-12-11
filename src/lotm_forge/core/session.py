@@ -21,6 +21,7 @@ from lotm.big import (
     BigArchive,
     BigArchiveError,
     BigEntry,
+    BigOverwriteEntry,
     ProgressReport,
     pack,
 )
@@ -48,11 +49,18 @@ class ArchiveEntryInfo:
         Entry payload size in bytes.
     offset : int
         Byte offset within the physical archive file.
+    source_archive : pathlib.Path | None, default=None
+        Archive providing the winning entry in a `BigOverlay`, or ``None`` for
+        single-archive sessions.
+    override_count : int, default=0
+        Number of earlier overlay archives overridden by this entry.
     """
 
     name: str
     size: int
     offset: int
+    source_archive: Path | None = None
+    override_count: int = 0
 
     @property
     def extension(self) -> str:
@@ -63,6 +71,35 @@ class ArchiveEntryInfo:
         if dot_index <= 0:
             return ""
         return filename[dot_index:].lower()
+
+
+@dataclass(frozen=True, slots=True)
+class OverwriteEntryInfo:
+    """
+    Immutable collision record for an extraction destination already on disk.
+
+    Attributes
+    ----------
+    name : str
+        Virtual path of the incoming archive entry.
+    size : int
+        Incoming entry payload size in bytes.
+    offset : int
+        Byte offset of the incoming entry within its source archive.
+    target_path : pathlib.Path
+        Canonical destination path on disk that would be overwritten.
+    existing_size : int
+        Size in bytes of the existing file on disk (``0`` if directory).
+    is_directory : bool
+        ``True`` if `target_path` is an existing directory collision.
+    """
+
+    name: str
+    size: int
+    offset: int
+    target_path: Path
+    existing_size: int
+    is_directory: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,6 +203,18 @@ def _entry_to_info(entry: BigEntry) -> ArchiveEntryInfo:
         name=entry.name,
         size=entry.size,
         offset=entry.offset,
+    )
+
+
+def _overwrite_to_info(entry: BigOverwriteEntry) -> OverwriteEntryInfo:
+    """Convert a native BigOverwriteEntry into a pure-Python OverwriteEntryInfo."""
+    return OverwriteEntryInfo(
+        name=entry.name,
+        size=entry.size,
+        offset=entry.offset,
+        target_path=Path(entry.target_path),
+        existing_size=entry.existing_size,
+        is_directory=entry.is_directory,
     )
 
 
@@ -384,6 +433,52 @@ class BigArchiveSession:
             truncated=True,
         )
 
+    def find_overwrites(
+        self,
+        output_dir: str | os.PathLike[str],
+        *,
+        filter_pattern: str = "",
+    ) -> list[OverwriteEntryInfo]:
+        """
+        Inspect `output_dir` for existing files or directories that extraction
+        would overwrite.
+
+        Parameters
+        ----------
+        output_dir : str | os.PathLike[str]
+            Destination directory to inspect. Returns an empty list if the
+            directory does not yet exist.
+        filter_pattern : str, default=""
+            Optional glob filter restricting which entries are checked.
+
+        Returns
+        -------
+        list[OverwriteEntryInfo]
+            Collision records describing each conflicting destination path.
+
+        Raises
+        ------
+        ArchiveValidationError
+            If `output_dir` exists and is not a directory.
+        ArchiveSecurityError
+            If any matching entry fails `lotm` path security validation.
+        ArchiveIOError
+            If the archive is closed or filesystem inspection fails.
+        """
+        archive = self._require_archive()
+        dest_path = Path(output_dir)
+        try:
+            native_overwrites = archive.find_overwrites(
+                dest_path,
+                filter_pattern=filter_pattern,
+            )
+        except Exception as exc:
+            raise_translated_archive_error(
+                exc,
+                f"check overwrites for '{self._file_path.name}'",
+            )
+        return [_overwrite_to_info(item) for item in native_overwrites]
+
     def extract(
         self,
         output_dir: str | os.PathLike[str],
@@ -391,6 +486,7 @@ class BigArchiveSession:
         filter_pattern: str = "",
         progress_callback: ProgressCallback | None = None,
         create_directories: bool = True,
+        safe_mode: bool = False,
     ) -> None:
         """
         Extract matching archive entries to a target directory preserving hierarchy.
@@ -405,6 +501,10 @@ class BigArchiveSession:
             Optional callback receiving `ProgressInfo`; return ``False`` to cancel.
         create_directories : bool, default=True
             If ``True``, creates `output_dir` automatically when missing.
+        safe_mode : bool, default=False
+            If ``True``, stages extracted files in a same-volume temporary
+            directory and commits them transactionally with rollback on error
+            or cancellation.
 
         Raises
         ------
@@ -437,6 +537,7 @@ class BigArchiveSession:
                 progress_callback=native_callback,
                 filter_pattern=filter_pattern,
                 create_directories=create_directories,
+                safe_mode=safe_mode,
             )
         except Exception as exc:
             raise_translated_archive_error(
@@ -628,6 +729,7 @@ __all__ = [
     "ArchiveEntryInfo",
     "ArchiveSessionProtocol",
     "BigArchiveSession",
+    "OverwriteEntryInfo",
     "PreviewPayload",
     "ProgressCallback",
     "ProgressInfo",

@@ -19,19 +19,13 @@ Every upcoming milestone preserves the three-layer architecture established in v
 
 ---
 
-## v0.2.0 — Multi-Archive Workflows (`BigOverlay` & `BigDiff`)
+## v0.2.0 — Multi-Archive Workflows (`BigOverlay` & `BigDiff`) (Delivered)
 
-- **Powered by:** `lotm.big` (`BigOverlay`, `BigOverlayEntry`, `BigDiff`, `BigDiffResult`), plus optional `lotm` v0.7.0 `safe_mode` transactional extraction & native overwrite detection.
-- **Core (`core/`):**
-  - `BigOverlaySession` implementing `ArchiveSessionProtocol` (and extraction support) over `lotm.big.BigOverlay.from_directory` / `from_archives` / `mount`, surfacing `source_archive` and `override_count` metadata on entries.
-  - `BigDiffService` wrapping `lotm.big.BigDiff.compare` and `BigDiff.create_patch` with frozen `DiffSummary` / `DiffEntryInfo` snapshots.
-  - Multi-path `WritePathGuard` lease helpers so all mounted `.big` files inside an open overlay are protected against overwrite until the overlay tab closes.
-  - Optional integration with `lotm` v0.7.0 `safe_mode` flag and native overwrite-conflict preflight (expandable conflict list dialog) plus a Preferences toggle.
-- **Workers (`workers/`):**
-  - `OpenOverlayJob`, `CompareArchivesJob`, and `CreatePatchJob` (`JobCategory.USER`) with `CancelToken` checkpoints and throttled progress.
-- **UI (`ui/`):**
-  - `OverlayController` and `OverlayTab` (or generalized `ArchiveTab` / `ArchiveTreeModel` columns showing **Source Archive** and **Overrides**, plus load-order inspector/reorder dialog).
-  - `DiffController` and `DiffTab` displaying categorized **Added**, **Modified**, **Removed**, and **Unchanged** entries with filter toggles, inline side-by-side preview, and one-click **Export Delta Patch (.big)...**.
+- **Powered by:** `lotm.big` (`BigOverlay`, `BigOverlayEntry`, `BigDiff`, `BigDiffResult`, `BigOverwriteEntry`, `find_overwrites`, and `safe_mode` transactional extraction in `lotm == 0.7.0`).
+- **Delivered:**
+  - `BigOverlaySession`, `OpenOverlayJob`, 6-column `ArchiveTreeModel` (**Source Archive** and **Overrides** columns + **Overridden only** / **Source** filters), `OverlayConfigDialog`, `OverlayTab` (with in-place load-order reload and source-archive quick open), and `OverlayController`.
+  - `BigDiffService`, multi-session `JobManager` leases, `CompareArchivesJob`/`ReadDiffPreviewJob`/`CreatePatchJob`, `DiffTableModel`/`DiffFilterProxyModel`, `CompareArchivesDialog`, `DiffTab` (**Side-by-Side** + **Unified Diff** preview, version extraction, and one-click **Export Delta Patch (.big)...**), and `DiffController`.
+  - Atomic multi-path `WritePathGuard` leases, `CheckOverwritesJob` preflight with expandable `OverwriteConflictDialog` (highlighting directory collisions), and `safe_extraction` transactional staging/rollback (enabled by default, configurable in `PreferencesDialog`).
 
 ---
 

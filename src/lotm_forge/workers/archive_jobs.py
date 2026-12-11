@@ -20,6 +20,7 @@ from lotm_forge.core.session import (
     ArchiveEntryInfo,
     ArchiveSessionProtocol,
     BigArchiveSession,
+    OverwriteEntryInfo,
     PreviewPayload,
     ProgressCallback,
     pack_directory,
@@ -34,6 +35,15 @@ class ExtractableArchiveSession(ArchiveSessionProtocol, Protocol):
     Archive session protocol supporting directory and single-entry extraction.
     """
 
+    def find_overwrites(
+        self,
+        output_dir: str | os.PathLike[str],
+        *,
+        filter_pattern: str = "",
+    ) -> list[OverwriteEntryInfo]:
+        """Inspect `output_dir` for existing paths that extraction would overwrite."""
+        ...
+
     def extract(
         self,
         output_dir: str | os.PathLike[str],
@@ -41,6 +51,7 @@ class ExtractableArchiveSession(ArchiveSessionProtocol, Protocol):
         filter_pattern: str = "",
         progress_callback: ProgressCallback | None = None,
         create_directories: bool = True,
+        safe_mode: bool = False,
     ) -> None:
         """Extract matching archive entries into `output_dir`."""
         ...
@@ -111,6 +122,26 @@ class ReadPreviewResult:
 
     entry_name: str
     payload: PreviewPayload
+
+
+@dataclass(frozen=True, slots=True)
+class CheckOverwritesResult:
+    """
+    Result emitted by `CheckOverwritesJob` with detected destination collisions.
+
+    Attributes
+    ----------
+    output_dir : pathlib.Path
+        Destination directory scanned for overwrite conflicts.
+    filter_pattern : str
+        Glob filter evaluated during preflight (empty for full archive).
+    conflicts : tuple[OverwriteEntryInfo, ...]
+        Immutable collision records for existing files or directories.
+    """
+
+    output_dir: Path
+    filter_pattern: str
+    conflicts: tuple[OverwriteEntryInfo, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,6 +290,50 @@ class ReadPreviewJob(BaseJob):
         return ReadPreviewResult(entry_name=self._entry_name, payload=payload)
 
 
+class CheckOverwritesJob(BaseJob):
+    """
+    Background preflight job scanning a destination directory for overwrites.
+
+    Parameters
+    ----------
+    session : ExtractableArchiveSession
+        Open archive or overlay session to lease during preflight inspection.
+    output_dir : str | os.PathLike[str]
+        Destination directory to check for existing files or directories.
+    filter_pattern : str, default=""
+        Optional glob pattern restricting which entries are evaluated.
+    """
+
+    def __init__(
+        self,
+        session: ExtractableArchiveSession,
+        output_dir: str | os.PathLike[str],
+        *,
+        filter_pattern: str = "",
+    ) -> None:
+        self._archive_session = session
+        self._output_dir = Path(output_dir)
+        self._filter_pattern = filter_pattern
+        super().__init__(
+            f"check overwrites for '{session.source_label}'",
+            session=session,
+            category=JobCategory.BACKGROUND,
+        )
+
+    def execute(self) -> CheckOverwritesResult:
+        """Inspect `output_dir` for overwrite collisions against leased `session`."""
+        conflicts = self._archive_session.find_overwrites(
+            self._output_dir,
+            filter_pattern=self._filter_pattern,
+        )
+        self.cancel_token.raise_if_cancelled(f"Cancelled {self.description}.")
+        return CheckOverwritesResult(
+            output_dir=self._output_dir,
+            filter_pattern=self._filter_pattern,
+            conflicts=tuple(conflicts),
+        )
+
+
 class ExtractArchiveJob(BaseJob):
     """
     Background job extracting all or filtered entries from an open session.
@@ -273,6 +348,8 @@ class ExtractArchiveJob(BaseJob):
         Optional glob pattern restricting extracted entries.
     create_directories : bool, default=True
         Whether to create `output_dir` automatically if missing.
+    safe_mode : bool, default=False
+        Whether to stage files transactionally with rollback on error/cancel.
     progress_interval_sec : float, default=DEFAULT_PROGRESS_INTERVAL_SEC
         Minimum interval in seconds between emitted progress updates.
     clock : Callable[[], float] | None, default=None
@@ -286,6 +363,7 @@ class ExtractArchiveJob(BaseJob):
         *,
         filter_pattern: str = "",
         create_directories: bool = True,
+        safe_mode: bool = False,
         progress_interval_sec: float = DEFAULT_PROGRESS_INTERVAL_SEC,
         clock: Callable[[], float] | None = None,
     ) -> None:
@@ -293,6 +371,7 @@ class ExtractArchiveJob(BaseJob):
         self._output_dir = Path(output_dir)
         self._filter_pattern = filter_pattern
         self._create_directories = create_directories
+        self._safe_mode = safe_mode
         super().__init__(
             f"extract '{session.source_label}'",
             session=session,
@@ -307,6 +386,7 @@ class ExtractArchiveJob(BaseJob):
             filter_pattern=self._filter_pattern,
             progress_callback=self.make_progress_callback(),
             create_directories=self._create_directories,
+            safe_mode=self._safe_mode,
         )
         return ExtractArchiveResult(
             output_dir=self._output_dir,
@@ -415,6 +495,8 @@ class PackDirectoryJob(BaseJob):
 
 
 __all__ = [
+    "CheckOverwritesJob",
+    "CheckOverwritesResult",
     "ExtractArchiveJob",
     "ExtractArchiveResult",
     "ExtractEntryJob",

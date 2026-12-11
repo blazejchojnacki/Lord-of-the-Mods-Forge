@@ -21,6 +21,7 @@ import lotm_forge.ui.controllers.archive_controller as controller_module
 from lotm_forge.core.errors import ArchiveValidationError
 from lotm_forge.core.session import (
     ArchiveEntryInfo,
+    OverwriteEntryInfo,
     PreviewPayload,
     ProgressCallback,
     ProgressInfo,
@@ -63,6 +64,14 @@ class _FakePackSession:
     def read_preview(self, entry_name: str, max_bytes: int) -> PreviewPayload:
         return PreviewPayload(data=b"packed", total_size=6, truncated=False)
 
+    def find_overwrites(
+        self,
+        output_dir: str | os.PathLike[str],
+        *,
+        filter_pattern: str = "",
+    ) -> list[OverwriteEntryInfo]:
+        return []
+
     def extract(
         self,
         output_dir: str | os.PathLike[str],
@@ -70,6 +79,7 @@ class _FakePackSession:
         filter_pattern: str = "",
         progress_callback: ProgressCallback | None = None,
         create_directories: bool = True,
+        safe_mode: bool = False,
     ) -> None:
         return None
 

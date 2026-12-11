@@ -210,15 +210,26 @@ def create_application(argv: Sequence[str] | None = None) -> QApplication:
     return app
 
 
-def _open_initial_archives(window: MainWindow, archives: Sequence[Path]) -> None:
-    """Open each startup archive path passed on the command line."""
+def _open_initial_workspaces(
+    window: MainWindow,
+    archives: Sequence[Path],
+    overlays: Sequence[Path],
+    diffs: Sequence[tuple[Path, Path]],
+) -> None:
+    """Open startup archives, overlay directories, and archive comparisons."""
     for path in archives:
         window.open_archive(path)
+    for folder in overlays:
+        window.overlay_controller.open_overlay_directory(folder)
+    for base_path, target_path in diffs:
+        window.diff_controller.compare_archives(base_path, target_path)
 
 
 def run_app(
     initial_archives: Sequence[Path] = (),
     *,
+    initial_overlays: Sequence[Path] = (),
+    initial_diffs: Sequence[tuple[Path, Path]] = (),
     settings_store: SettingsStore | None = None,
 ) -> int:
     """
@@ -228,6 +239,10 @@ def run_app(
     ----------
     initial_archives : Sequence[pathlib.Path], default=()
         Optional `.big` archive paths to open immediately after startup.
+    initial_overlays : Sequence[pathlib.Path], default=()
+        Optional directories of `.big` archives to mount as overlays on startup.
+    initial_diffs : Sequence[tuple[pathlib.Path, pathlib.Path]], default=()
+        Optional ``(base, target)`` `.big` pairs to compare on startup.
     settings_store : SettingsStore | None, default=None
         Optional settings persistence store override.
 
@@ -251,10 +266,17 @@ def run_app(
     window.show()
 
     archives_to_open = list(initial_archives)
-    if archives_to_open:
+    overlays_to_open = list(initial_overlays)
+    diffs_to_open = list(initial_diffs)
+    if archives_to_open or overlays_to_open or diffs_to_open:
         QTimer.singleShot(
             0,
-            lambda: _open_initial_archives(window, archives_to_open),
+            lambda: _open_initial_workspaces(
+                window,
+                archives_to_open,
+                overlays_to_open,
+                diffs_to_open,
+            ),
         )
 
     try:

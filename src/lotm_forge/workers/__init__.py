@@ -10,6 +10,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 from .archive_jobs import (
+    CheckOverwritesJob,
+    CheckOverwritesResult,
     ExtractableArchiveSession,
     ExtractArchiveJob,
     ExtractArchiveResult,
@@ -24,6 +26,16 @@ from .archive_jobs import (
     ReadPreviewResult,
     SessionFactory,
 )
+from .diff_jobs import (
+    CompareArchivesJob,
+    CompareArchivesResult,
+    CompareCallable,
+    CreatePatchJob,
+    CreatePatchResult,
+    PatchCallable,
+    ReadDiffPreviewJob,
+    ReadDiffPreviewResult,
+)
 from .job_manager import (
     DEFAULT_PROGRESS_INTERVAL_SEC,
     BaseJob,
@@ -34,11 +46,25 @@ from .job_manager import (
     JobSignals,
     ProgressThrottler,
 )
+from .overlay_jobs import (
+    OpenOverlayJob,
+    OpenOverlayResult,
+    OverlayFactory,
+    OverlaySource,
+    default_open_overlay,
+)
 
 __all__ = [
     "DEFAULT_PROGRESS_INTERVAL_SEC",
     "BaseJob",
     "CancelToken",
+    "CheckOverwritesJob",
+    "CheckOverwritesResult",
+    "CompareArchivesJob",
+    "CompareArchivesResult",
+    "CompareCallable",
+    "CreatePatchJob",
+    "CreatePatchResult",
     "ExtractArchiveJob",
     "ExtractArchiveResult",
     "ExtractEntryJob",
@@ -50,11 +76,19 @@ __all__ = [
     "JobSignals",
     "OpenArchiveJob",
     "OpenArchiveResult",
+    "OpenOverlayJob",
+    "OpenOverlayResult",
+    "OverlayFactory",
+    "OverlaySource",
     "PackCallable",
     "PackDirectoryJob",
     "PackDirectoryResult",
+    "PatchCallable",
     "ProgressThrottler",
+    "ReadDiffPreviewJob",
+    "ReadDiffPreviewResult",
     "ReadPreviewJob",
     "ReadPreviewResult",
     "SessionFactory",
+    "default_open_overlay",
 ]

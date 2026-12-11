@@ -80,6 +80,8 @@ class AppSettings:
     ----------
     recent_files : list[str]
         Recently opened archive paths ordered from most to least recent.
+    recent_overlays : list[str]
+        Recently opened overlay directory paths ordered from most to least recent.
     last_open_dir : str
         Last directory used in the Open Archive dialog.
     last_extract_dir : str
@@ -88,6 +90,12 @@ class AppSettings:
         Last source directory chosen in Pack Directory.
     last_pack_output_dir : str
         Last output directory chosen for packed ``.big`` archives.
+    last_overlay_dir : str
+        Last directory chosen when opening a `BigOverlay` workspace.
+    last_diff_dir : str
+        Last directory chosen when picking archives for `BigDiff` comparison.
+    last_patch_output_dir : str
+        Last output directory chosen when exporting a delta patch ``.big``.
     theme : str
         UI theme identifier (``"dark"`` or ``"light"``).
     window_geometry_b64 : str
@@ -100,19 +108,27 @@ class AppSettings:
         Maximum byte slice loaded into memory for binary hex previews.
     confirm_exit_with_active_jobs : bool
         Prompt for confirmation before exiting while user operations are running.
+    safe_extraction : bool
+        Use transactional safe mode (staging + rollback on error/cancel) for
+        directory extractions.
     """
 
     recent_files: list[str] = field(default_factory=list)
+    recent_overlays: list[str] = field(default_factory=list)
     last_open_dir: str = ""
     last_extract_dir: str = ""
     last_pack_source_dir: str = ""
     last_pack_output_dir: str = ""
+    last_overlay_dir: str = ""
+    last_diff_dir: str = ""
+    last_patch_output_dir: str = ""
     theme: str = "dark"
     window_geometry_b64: str = ""
     window_state_b64: str = ""
     preview_max_text_bytes: int = DEFAULT_PREVIEW_MAX_TEXT_BYTES
     preview_max_hex_bytes: int = DEFAULT_PREVIEW_MAX_HEX_BYTES
     confirm_exit_with_active_jobs: bool = True
+    safe_extraction: bool = True
 
     def add_recent_file(self, file_path: str | os.PathLike[str]) -> None:
         """
@@ -143,6 +159,37 @@ class AppSettings:
         key = os.path.normcase(str(Path(file_path)))
         self.recent_files = [p for p in self.recent_files if os.path.normcase(p) != key]
 
+    def add_recent_overlay(self, dir_path: str | os.PathLike[str]) -> None:
+        """
+        Insert an overlay directory path at the front of the recent-overlays list.
+
+        Deduplicates existing entries using platform path case normalization and
+        caps the list length at `MAX_RECENT_FILES`.
+
+        Parameters
+        ----------
+        dir_path : str | os.PathLike[str]
+            Path to the overlay directory that was mounted.
+        """
+        normalized = str(Path(dir_path))
+        key = os.path.normcase(normalized)
+        filtered = [p for p in self.recent_overlays if os.path.normcase(p) != key]
+        self.recent_overlays = [normalized, *filtered][:MAX_RECENT_FILES]
+
+    def remove_recent_overlay(self, dir_path: str | os.PathLike[str]) -> None:
+        """
+        Remove a directory path from the recent-overlays list if present.
+
+        Parameters
+        ----------
+        dir_path : str | os.PathLike[str]
+            Directory path to remove from the list.
+        """
+        key = os.path.normcase(str(Path(dir_path)))
+        self.recent_overlays = [
+            p for p in self.recent_overlays if os.path.normcase(p) != key
+        ]
+
 
 def _coerce_str(payload: dict[str, object], key: str, default: str) -> str:
     """Return a string field from a decoded JSON object or fall back to default."""
@@ -171,9 +218,9 @@ def _coerce_bounded_positive_int(
     return default
 
 
-def _coerce_recent_files(payload: dict[str, object]) -> list[str]:
-    """Validate, deduplicate, and cap the recent_files list from JSON."""
-    raw = payload.get("recent_files")
+def _coerce_recent_paths(payload: dict[str, object], key: str) -> list[str]:
+    """Validate, deduplicate, and cap a recent-paths list from JSON."""
+    raw = payload.get(key)
     if not isinstance(raw, list):
         return []
 
@@ -182,9 +229,9 @@ def _coerce_recent_files(payload: dict[str, object]) -> list[str]:
     for item in raw:
         if not isinstance(item, str) or not item.strip():
             continue
-        key = os.path.normcase(item)
-        if key not in seen:
-            seen.add(key)
+        norm_key = os.path.normcase(item)
+        if norm_key not in seen:
+            seen.add(norm_key)
             result.append(item)
             if len(result) >= MAX_RECENT_FILES:
                 break
@@ -250,11 +297,15 @@ class SettingsStore:
             theme = "dark"
 
         return AppSettings(
-            recent_files=_coerce_recent_files(payload),
+            recent_files=_coerce_recent_paths(payload, "recent_files"),
+            recent_overlays=_coerce_recent_paths(payload, "recent_overlays"),
             last_open_dir=_coerce_str(payload, "last_open_dir", ""),
             last_extract_dir=_coerce_str(payload, "last_extract_dir", ""),
             last_pack_source_dir=_coerce_str(payload, "last_pack_source_dir", ""),
             last_pack_output_dir=_coerce_str(payload, "last_pack_output_dir", ""),
+            last_overlay_dir=_coerce_str(payload, "last_overlay_dir", ""),
+            last_diff_dir=_coerce_str(payload, "last_diff_dir", ""),
+            last_patch_output_dir=_coerce_str(payload, "last_patch_output_dir", ""),
             theme=theme,
             window_geometry_b64=_coerce_str(payload, "window_geometry_b64", ""),
             window_state_b64=_coerce_str(payload, "window_state_b64", ""),
@@ -275,6 +326,11 @@ class SettingsStore:
             confirm_exit_with_active_jobs=_coerce_bool(
                 payload,
                 "confirm_exit_with_active_jobs",
+                True,
+            ),
+            safe_extraction=_coerce_bool(
+                payload,
+                "safe_extraction",
                 True,
             ),
         )

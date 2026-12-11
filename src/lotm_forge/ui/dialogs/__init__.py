@@ -9,6 +9,22 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+from .compare_dialog import (
+    CompareArchivesDialog,
+    CompareRequest,
+    validate_compare_paths,
+)
+from .export_patch_dialog import (
+    ExportPatchDialog,
+    ExportPatchRequest,
+    validate_patch_output_path,
+)
+from .overlay_dialog import (
+    OverlayConfigDialog,
+    OverlayRequest,
+    validate_overlay_paths,
+)
+from .overwrite_conflict_dialog import OverwriteConflictDialog
 from .pack_dialog import (
     PackDirectoryDialog,
     PackRequest,
@@ -17,9 +33,19 @@ from .pack_dialog import (
 from .preferences_dialog import PreferencesDialog, PreferencesResult
 
 __all__ = [
+    "CompareArchivesDialog",
+    "CompareRequest",
+    "ExportPatchDialog",
+    "ExportPatchRequest",
+    "OverlayConfigDialog",
+    "OverlayRequest",
+    "OverwriteConflictDialog",
     "PackDirectoryDialog",
     "PackRequest",
     "PreferencesDialog",
     "PreferencesResult",
+    "validate_compare_paths",
+    "validate_overlay_paths",
     "validate_pack_paths",
+    "validate_patch_output_path",
 ]

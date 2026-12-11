@@ -17,12 +17,24 @@ from .archive_tree_model import (
     format_byte_size,
     format_node_type,
 )
+from .diff_table_model import (
+    DiffColumn,
+    DiffDataRole,
+    DiffFilterProxyModel,
+    DiffTableModel,
+    format_signed_byte_delta,
+)
 
 __all__ = [
     "ArchiveColumn",
     "ArchiveDataRole",
     "ArchiveFilterProxyModel",
     "ArchiveTreeModel",
+    "DiffColumn",
+    "DiffDataRole",
+    "DiffFilterProxyModel",
+    "DiffTableModel",
     "format_byte_size",
     "format_node_type",
+    "format_signed_byte_delta",
 ]

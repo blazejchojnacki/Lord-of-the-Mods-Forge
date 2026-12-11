@@ -9,7 +9,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 APP_NAME = "Lord of the Mods Forge"
 APP_SHORT_NAME = "lotm-forge"

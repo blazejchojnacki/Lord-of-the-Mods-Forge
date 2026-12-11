@@ -46,6 +46,25 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Enable verbose debug logging.",
     )
     parser.add_argument(
+        "--overlay",
+        action="append",
+        type=Path,
+        default=[],
+        metavar="DIR",
+        help=(
+            "Mount all .big archives in DIR as a SAGE overlay on startup (repeatable)."
+        ),
+    )
+    parser.add_argument(
+        "--diff",
+        nargs=2,
+        action="append",
+        type=Path,
+        default=[],
+        metavar=("BASE", "TARGET"),
+        help="Compare BASE and TARGET .big archives on startup (repeatable).",
+    )
+    parser.add_argument(
         "archives",
         nargs="*",
         type=Path,
@@ -90,17 +109,28 @@ def _configure_logging(logs_dir: Path, *, debug: bool) -> TextIO | None:
     return crash_stream
 
 
-def _launch_gui(initial_archives: list[Path]) -> int:
+def _launch_gui(
+    initial_archives: list[Path],
+    *,
+    initial_overlays: Sequence[Path] = (),
+    initial_diffs: Sequence[tuple[Path, Path]] = (),
+) -> int:
     """Lazily import and run the PySide6 desktop application."""
     from lotm_forge.app import run_app
 
     logger.info(
-        "Launching %s %s (startup archives: %d).",
+        "Launching %s %s (archives: %d, overlays: %d, diffs: %d).",
         APP_NAME,
         __version__,
         len(initial_archives),
+        len(initial_overlays),
+        len(initial_diffs),
     )
-    return run_app(initial_archives)
+    return run_app(
+        initial_archives,
+        initial_overlays=initial_overlays,
+        initial_diffs=initial_diffs,
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -122,8 +152,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     was_fault_enabled = faulthandler.is_enabled()
     crash_stream = _configure_logging(get_logs_dir(), debug=args.debug)
+    diff_pairs = [(pair[0], pair[1]) for pair in args.diff]
     try:
-        return _launch_gui(args.archives)
+        return _launch_gui(
+            args.archives,
+            initial_overlays=args.overlay,
+            initial_diffs=diff_pairs,
+        )
     finally:
         if crash_stream is not None:
             faulthandler.disable()

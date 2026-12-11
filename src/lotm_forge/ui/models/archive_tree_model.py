@@ -30,7 +30,15 @@ _INVALID_INDEX = QModelIndex()
 _DISPLAY_ROLE = int(Qt.ItemDataRole.DisplayRole)
 _GLOB_CHARS = frozenset({"*", "?", "["})
 _SIZE_UNITS = ("KB", "MB", "GB", "TB")
-_COLUMN_HEADERS = ("Name", "Size", "Type", "Offset")
+_COLUMN_HEADERS = (
+    "Name",
+    "Size",
+    "Type",
+    "Offset",
+    "Source Archive",
+    "Overrides",
+)
+_BASE_COLUMN_COUNT = 4
 
 
 class ArchiveColumn(IntEnum):
@@ -40,6 +48,8 @@ class ArchiveColumn(IntEnum):
     SIZE = 1
     TYPE = 2
     OFFSET = 3
+    SOURCE_ARCHIVE = 4
+    OVERRIDES = 5
 
 
 class ArchiveDataRole(IntEnum):
@@ -124,7 +134,16 @@ def _format_node_tooltip(node: TreeNode) -> str:
             f"Folder — {node.file_count:,} {item_word}, {node.size:,} bytes"
         )
     offset_text = f"0x{node.entry.offset:08X}" if node.entry is not None else "N/A"
-    return f"{node.virtual_path}\nSize: {node.size:,} bytes\nOffset: {offset_text}"
+    lines = [
+        node.virtual_path,
+        f"Size: {node.size:,} bytes",
+        f"Offset: {offset_text}",
+    ]
+    if node.entry is not None and node.entry.source_archive is not None:
+        lines.append(f"Source: {node.entry.source_archive}")
+        if node.entry.override_count > 0:
+            lines.append(f"Overrides: {node.entry.override_count}")
+    return "\n".join(lines)
 
 
 def _type_sort_key(node: TreeNode) -> str:
@@ -139,6 +158,20 @@ def _offset_sort_key(node: TreeNode) -> int:
     if node.is_dir or node.entry is None:
         return -1
     return node.entry.offset
+
+
+def _source_archive_sort_key(node: TreeNode) -> str:
+    """Return lowercase winning archive filename for file leaves, or ''."""
+    if node.is_dir or node.entry is None or node.entry.source_archive is None:
+        return ""
+    return node.entry.source_archive.name.lower()
+
+
+def _overrides_sort_key(node: TreeNode) -> int:
+    """Return override count for file leaves, or -1 for folders."""
+    if node.is_dir or node.entry is None:
+        return -1
+    return node.entry.override_count
 
 
 def _empty_root() -> TreeNode:
@@ -162,11 +195,19 @@ class ArchiveTreeModel(QAbstractItemModel):
         self,
         root_node: TreeNode | None = None,
         parent: QObject | None = None,
+        *,
+        show_overlay_columns: bool = False,
     ) -> None:
         super().__init__(parent)
         self._root = root_node if root_node is not None else _empty_root()
+        self._show_overlay_columns = show_overlay_columns
         self._dir_icon: QIcon | None = None
         self._file_icon: QIcon | None = None
+
+    @property
+    def show_overlay_columns(self) -> bool:
+        """Whether Source Archive and Overrides columns are exposed."""
+        return self._show_overlay_columns
 
     @property
     def root_node(self) -> TreeNode:
@@ -264,8 +305,8 @@ class ArchiveTreeModel(QAbstractItemModel):
         self,
         parent: QModelIndex | QPersistentModelIndex = _INVALID_INDEX,
     ) -> int:
-        """Return the fixed number of columns exposed by the model."""
-        return len(ArchiveColumn)
+        """Return the number of columns exposed by the model."""
+        return len(ArchiveColumn) if self._show_overlay_columns else _BASE_COLUMN_COUNT
 
     def hasChildren(
         self,
@@ -294,13 +335,17 @@ class ArchiveTreeModel(QAbstractItemModel):
         """Return horizontal column header captions and alignment."""
         if orientation != Qt.Orientation.Horizontal:
             return None
-        if section < 0 or section >= len(_COLUMN_HEADERS):
+        if section < 0 or section >= self.columnCount():
             return None
 
         if role == Qt.ItemDataRole.DisplayRole:
             return _COLUMN_HEADERS[section]
         if role == Qt.ItemDataRole.TextAlignmentRole:
-            if section in (ArchiveColumn.SIZE, ArchiveColumn.OFFSET):
+            if section in (
+                ArchiveColumn.SIZE,
+                ArchiveColumn.OFFSET,
+                ArchiveColumn.OVERRIDES,
+            ):
                 return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
             return Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         return None
@@ -323,7 +368,11 @@ class ArchiveTreeModel(QAbstractItemModel):
         if role == Qt.ItemDataRole.DecorationRole and column == ArchiveColumn.NAME:
             return self._icon_for_node(node)
         if role == Qt.ItemDataRole.TextAlignmentRole:
-            if column in (ArchiveColumn.SIZE, ArchiveColumn.OFFSET):
+            if column in (
+                ArchiveColumn.SIZE,
+                ArchiveColumn.OFFSET,
+                ArchiveColumn.OVERRIDES,
+            ):
                 return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
             return Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         if role == Qt.ItemDataRole.ToolTipRole:
@@ -371,6 +420,14 @@ class ArchiveTreeModel(QAbstractItemModel):
             if node.is_dir or node.entry is None:
                 return ""
             return f"0x{node.entry.offset:08X}"
+        if column == ArchiveColumn.SOURCE_ARCHIVE:
+            if node.is_dir or node.entry is None or node.entry.source_archive is None:
+                return ""
+            return node.entry.source_archive.name
+        if column == ArchiveColumn.OVERRIDES:
+            if node.is_dir or node.entry is None or node.entry.override_count <= 0:
+                return ""
+            return str(node.entry.override_count)
         return ""
 
     @staticmethod
@@ -384,6 +441,10 @@ class ArchiveTreeModel(QAbstractItemModel):
             return _type_sort_key(node)
         if column == ArchiveColumn.OFFSET:
             return _offset_sort_key(node)
+        if column == ArchiveColumn.SOURCE_ARCHIVE:
+            return _source_archive_sort_key(node)
+        if column == ArchiveColumn.OVERRIDES:
+            return _overrides_sort_key(node)
         return node.name.lower()
 
 
@@ -409,6 +470,8 @@ class ArchiveFilterProxyModel(QSortFilterProxyModel):
         self._raw_query = ""
         self._normalized_query = ""
         self._is_glob = False
+        self._overridden_only = False
+        self._source_archive_filter = ""
         self.setRecursiveFilteringEnabled(True)
         self.setDynamicSortFilter(True)
         self.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
@@ -417,6 +480,16 @@ class ArchiveFilterProxyModel(QSortFilterProxyModel):
     def search_query(self) -> str:
         """Current raw search query string."""
         return self._raw_query
+
+    @property
+    def overridden_only(self) -> bool:
+        """Whether filtering is restricted to overridden overlay entries."""
+        return self._overridden_only
+
+    @property
+    def source_archive_filter(self) -> str:
+        """Active lowercase source-archive filename filter (empty if unfiltered)."""
+        return self._source_archive_filter
 
     def set_search_query(self, query: str) -> None:
         """
@@ -435,6 +508,37 @@ class ArchiveFilterProxyModel(QSortFilterProxyModel):
         self._raw_query = cleaned
         self._normalized_query = normalized
         self._is_glob = any(ch in normalized for ch in _GLOB_CHARS)
+        self.endFilterChange(QSortFilterProxyModel.Direction.Rows)
+
+    def set_overridden_only(self, enabled: bool) -> None:
+        """
+        Toggle filtering to show only entries overriding an earlier archive.
+
+        Parameters
+        ----------
+        enabled : bool
+            When ``True``, hides entries with ``override_count == 0``.
+        """
+        if enabled == self._overridden_only:
+            return
+        self.beginFilterChange()
+        self._overridden_only = enabled
+        self.endFilterChange(QSortFilterProxyModel.Direction.Rows)
+
+    def set_source_archive_filter(self, archive_name: str) -> None:
+        """
+        Restrict visible entries to those won by a specific overlay archive.
+
+        Parameters
+        ----------
+        archive_name : str
+            Winning archive filename (case-insensitive) or empty string for all.
+        """
+        normalized = archive_name.strip().lower()
+        if normalized == self._source_archive_filter:
+            return
+        self.beginFilterChange()
+        self._source_archive_filter = normalized
         self.endFilterChange(QSortFilterProxyModel.Direction.Rows)
 
     def source_node_from_proxy_index(
@@ -467,8 +571,9 @@ class ArchiveFilterProxyModel(QSortFilterProxyModel):
         source_row: int,
         source_parent: QModelIndex | QPersistentModelIndex,
     ) -> bool:
-        """Evaluate whether a row matches the active substring or glob query."""
-        if not self._normalized_query:
+        """Evaluate whether a row matches active search and overlay filters."""
+        has_overlay_filter = self._overridden_only or bool(self._source_archive_filter)
+        if not self._normalized_query and not has_overlay_filter:
             return True
 
         source_model = cast(QAbstractItemModel | None, self.sourceModel())
@@ -481,7 +586,11 @@ class ArchiveFilterProxyModel(QSortFilterProxyModel):
 
         raw_node = source_index.data(ArchiveDataRole.NODE)
         if isinstance(raw_node, TreeNode):
-            return self._matches_node(raw_node)
+            if has_overlay_filter and not self._matches_overlay_filters(raw_node):
+                return False
+            if self._normalized_query:
+                return self._matches_node(raw_node)
+            return True
 
         display_text = str(source_index.data(Qt.ItemDataRole.DisplayRole) or "")
         return self._normalized_query in display_text.lower()
@@ -517,7 +626,31 @@ class ArchiveFilterProxyModel(QSortFilterProxyModel):
                 _offset_sort_key(right_node),
                 right_name_key,
             )
+        if column == ArchiveColumn.SOURCE_ARCHIVE:
+            return (_source_archive_sort_key(left_node), left_name_key) < (
+                _source_archive_sort_key(right_node),
+                right_name_key,
+            )
+        if column == ArchiveColumn.OVERRIDES:
+            return (_overrides_sort_key(left_node), left_name_key) < (
+                _overrides_sort_key(right_node),
+                right_name_key,
+            )
         return left_name_key < right_name_key
+
+    def _matches_overlay_filters(self, node: TreeNode) -> bool:
+        """Test a file node against active overridden-only and source filters."""
+        if node.is_dir or node.entry is None:
+            return False
+        if self._overridden_only and node.entry.override_count <= 0:
+            return False
+        if self._source_archive_filter:
+            source = node.entry.source_archive
+            if source is None:
+                return False
+            if source.name.lower() != self._source_archive_filter:
+                return False
+        return True
 
     def _matches_node(self, node: TreeNode) -> bool:
         """Test a single `TreeNode` against the normalized search query."""

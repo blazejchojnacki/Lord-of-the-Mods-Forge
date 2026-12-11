@@ -11,6 +11,14 @@ from __future__ import annotations
 
 from lotm import __version__ as LOTM_VERSION
 
+from .diff import (
+    BigDiffService,
+    DiffEntryInfo,
+    DiffStatus,
+    DiffSummary,
+    compare_archives,
+    create_delta_patch,
+)
 from .errors import (
     ArchiveError,
     ArchiveFormatError,
@@ -22,6 +30,10 @@ from .errors import (
     OperationCancelledError,
     SettingsError,
 )
+from .overlay import (
+    BigOverlaySession,
+    OverlaySessionProtocol,
+)
 from .paths import (
     is_path_inside,
     is_same_or_nested_path,
@@ -29,11 +41,13 @@ from .paths import (
     normalize_virtual_path,
     normalized_path_parts,
     resolve_path,
+    validate_extract_target,
 )
 from .session import (
     ArchiveEntryInfo,
     ArchiveSessionProtocol,
     BigArchiveSession,
+    OverwriteEntryInfo,
     PreviewPayload,
     ProgressCallback,
     ProgressInfo,
@@ -78,8 +92,15 @@ __all__ = [
     "ArchiveSessionProtocol",
     "ArchiveValidationError",
     "BigArchiveSession",
+    "BigDiffService",
+    "BigOverlaySession",
+    "DiffEntryInfo",
+    "DiffStatus",
+    "DiffSummary",
     "ForgeError",
     "OperationCancelledError",
+    "OverlaySessionProtocol",
+    "OverwriteEntryInfo",
     "PreviewPayload",
     "ProgressCallback",
     "ProgressInfo",
@@ -89,6 +110,8 @@ __all__ = [
     "WritePathGuard",
     "WriteTargetKind",
     "build_archive_tree",
+    "compare_archives",
+    "create_delta_patch",
     "get_app_data_dir",
     "get_logs_dir",
     "is_path_inside",
@@ -99,4 +122,5 @@ __all__ = [
     "normalized_path_parts",
     "pack_directory",
     "resolve_path",
+    "validate_extract_target",
 ]

@@ -41,6 +41,7 @@ class CompareCallable(Protocol):
         /,
         *,
         filter_pattern: str = "",
+        progress_callback: ProgressCallback | None = None,
     ) -> tuple[DiffSummary, ExtractableArchiveSession, ExtractableArchiveSession]:
         """Compare two archives and return summary plus open sessions."""
         ...
@@ -149,6 +150,8 @@ class CompareArchivesJob(BaseJob):
         *,
         filter_pattern: str = "",
         compare_fn: CompareCallable | None = None,
+        progress_interval_sec: float = DEFAULT_PROGRESS_INTERVAL_SEC,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self._base_path = Path(base_path)
         self._target_path = Path(target_path)
@@ -158,6 +161,8 @@ class CompareArchivesJob(BaseJob):
         )
         super().__init__(
             f"compare '{self._base_path.name}' vs '{self._target_path.name}'",
+            progress_interval_sec=progress_interval_sec,
+            clock=clock,
         )
 
     @property
@@ -176,12 +181,15 @@ class CompareArchivesJob(BaseJob):
             self._base_path,
             self._target_path,
             filter_pattern=self._filter_pattern,
+            progress_callback=self.make_progress_callback(),
         )
         try:
             self.cancel_token.raise_if_cancelled(f"Cancelled {self.description}.")
         except BaseException:
-            target_session.close()
-            base_session.close()
+            try:
+                target_session.close()
+            finally:
+                base_session.close()
             raise
         return CompareArchivesResult(
             summary=summary,

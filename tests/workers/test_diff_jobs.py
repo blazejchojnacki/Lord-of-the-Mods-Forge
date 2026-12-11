@@ -137,7 +137,7 @@ def test_diff_jobs_execute_synchronously_and_clean_up_on_cancel(
     cmp_job = CompareArchivesJob(
         base,
         target,
-        compare_fn=lambda _b, _t, *, filter_pattern="": (
+        compare_fn=lambda _b, _t, *, filter_pattern="", progress_callback=None: (
             summary,
             base_sess,
             target_sess,
@@ -162,6 +162,7 @@ def test_diff_jobs_execute_synchronously_and_clean_up_on_cancel(
         _t: str | os.PathLike[str],
         *,
         filter_pattern: str = "",
+        progress_callback: ProgressCallback | None = None,
     ) -> tuple[DiffSummary, _FakeDiffSession, _FakeDiffSession]:
         cancel_holder[0].cancel()
         return summary, c_base, c_target

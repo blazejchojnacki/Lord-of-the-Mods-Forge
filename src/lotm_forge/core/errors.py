@@ -11,7 +11,13 @@ from __future__ import annotations
 
 from typing import NoReturn
 
-from lotm.big import BigArchiveError, BigFormatError, BigSecurityError
+from lotm.big import (
+    BigArchiveError,
+    BigCancelledError,
+    BigEntryNotFoundError,
+    BigFormatError,
+    BigSecurityError,
+)
 
 
 class ForgeError(Exception):
@@ -110,13 +116,15 @@ def raise_translated_archive_error(
     Raises
     ------
     OperationCancelledError
-        If `was_cancelled` is ``True`` and `exc` is a `BigArchiveError`.
+        If `exc` is a `BigCancelledError`, or `was_cancelled` is ``True`` and `exc`
+        is a `BigArchiveError`.
     ArchiveSecurityError
         If `exc` is a `BigSecurityError`.
     ArchiveFormatError
         If `exc` is a `BigFormatError`.
     ArchiveNotFoundError
-        If `exc` is `FileNotFoundError`, `NotADirectoryError`, or `KeyError`.
+        If `exc` is `BigEntryNotFoundError`, `FileNotFoundError`,
+        `NotADirectoryError`, or `KeyError`.
     ArchiveValidationError
         If `exc` is `ValueError`.
     ArchiveIOError
@@ -128,7 +136,9 @@ def raise_translated_archive_error(
 
     if isinstance(exc, ForgeError):
         raise exc
-    if was_cancelled and isinstance(exc, BigArchiveError):
+    if isinstance(exc, BigCancelledError) or (
+        was_cancelled and isinstance(exc, BigArchiveError)
+    ):
         raise OperationCancelledError(f"Cancelled {operation}.", detail) from exc
     if isinstance(exc, BigSecurityError):
         raise ArchiveSecurityError(
@@ -140,7 +150,10 @@ def raise_translated_archive_error(
             f"Invalid or unsupported BIG4 format while trying to {operation}.",
             detail,
         ) from exc
-    if isinstance(exc, (FileNotFoundError, NotADirectoryError, KeyError)):
+    if isinstance(
+        exc,
+        (BigEntryNotFoundError, FileNotFoundError, NotADirectoryError, KeyError),
+    ):
         raise ArchiveNotFoundError(
             "Required path or archive entry was not found while trying to "
             f"{operation}.",

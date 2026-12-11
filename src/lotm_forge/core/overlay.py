@@ -11,14 +11,17 @@ from __future__ import annotations
 
 import contextlib
 import os
-import shutil
 import tempfile
-import uuid
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol, Self
 
-from lotm.big import BigArchiveError, BigOverlay, BigOverlayEntry
+from lotm.big import (
+    BigEntryNotFoundError,
+    BigOverlay,
+    BigOverlayEntry,
+    ProgressReport,
+)
 
 from .errors import (
     ArchiveIOError,
@@ -27,7 +30,7 @@ from .errors import (
     OperationCancelledError,
     raise_translated_archive_error,
 )
-from .paths import resolve_path, validate_extract_target
+from .paths import resolve_path
 from .session import (
     ArchiveEntryInfo,
     ArchiveSessionProtocol,
@@ -35,6 +38,8 @@ from .session import (
     PreviewPayload,
     ProgressCallback,
     ProgressInfo,
+    _overwrite_to_info,
+    _report_to_info,
 )
 
 
@@ -82,6 +87,13 @@ class OverlaySessionProtocol(ArchiveSessionProtocol, Protocol):
         progress_callback: ProgressCallback | None = None,
     ) -> int:
         """Stream a single winning virtual entry atomically to `destination_file`."""
+        ...
+
+    def resolve_override_chain(
+        self,
+        entry_name: str,
+    ) -> tuple[ArchiveEntryInfo, ...]:
+        """Return the full load-order override chain (base first, winner last)."""
         ...
 
 
@@ -137,9 +149,15 @@ class BigOverlaySession:
         self._source_path = source_path
         self._source_dir = source_dir
         self._label = label
-        self._mounted_archives = tuple(
-            resolve_path(path) for path in overlay.mounted_archives
-        )
+        try:
+            self._mounted_archives = tuple(
+                resolve_path(path) for path in overlay.mounted_archives
+            )
+        except BaseException:
+            if not overlay.closed:
+                overlay.close()
+            self._overlay = None
+            raise
 
     @classmethod
     def from_directory(
@@ -306,16 +324,52 @@ class BigOverlaySession:
         """Resolve a winning virtual entry and translate missing-entry errors."""
         try:
             return overlay.resolve(entry_name)
-        except BigArchiveError as exc:
-            detail = str(exc)
-            if type(exc) is BigArchiveError and "not found" in detail.lower():
-                raise ArchiveNotFoundError(
-                    f"Archive entry '{entry_name}' was not found in '{self._label}'.",
-                    detail,
-                ) from exc
-            raise_translated_archive_error(exc, f"resolve '{entry_name}'")
+        except BigEntryNotFoundError as exc:
+            raise ArchiveNotFoundError(
+                f"Archive entry '{entry_name}' was not found in '{self._label}'.",
+                str(exc),
+            ) from exc
         except Exception as exc:
             raise_translated_archive_error(exc, f"resolve '{entry_name}'")
+
+    def resolve_override_chain(
+        self,
+        entry_name: str,
+    ) -> tuple[ArchiveEntryInfo, ...]:
+        """
+        Return the full load-order override chain for `entry_name`.
+
+        Parameters
+        ----------
+        entry_name : str
+            Virtual archive path to inspect across mounted overlay layers.
+
+        Returns
+        -------
+        tuple[ArchiveEntryInfo, ...]
+            Override chain ordered from base archive (oldest) to winning archive
+            (newest).
+
+        Raises
+        ------
+        ArchiveNotFoundError
+            If `entry_name` does not exist in any mounted archive.
+        ArchiveIOError
+            If the overlay session is closed or lookup fails.
+        """
+        overlay = self._require_overlay()
+        try:
+            chain = overlay.resolve_all(entry_name)
+        except BigEntryNotFoundError as exc:
+            raise ArchiveNotFoundError(
+                f"Archive entry '{entry_name}' was not found in '{self._label}'.",
+                str(exc),
+            ) from exc
+        except Exception as exc:
+            raise_translated_archive_error(
+                exc, f"resolve override chain '{entry_name}'"
+            )
+        return tuple(_overlay_entry_to_info(entry) for entry in chain)
 
     def get_entries(self, filter_pattern: str = "") -> list[ArchiveEntryInfo]:
         """
@@ -330,6 +384,11 @@ class BigOverlaySession:
         -------
         list[ArchiveEntryInfo]
             Winning entry snapshots including `source_archive` and `override_count`.
+
+        Raises
+        ------
+        ArchiveIOError
+            If the overlay session is closed or reading fails.
         """
         overlay = self._require_overlay()
         try:
@@ -353,6 +412,15 @@ class BigOverlaySession:
         -------
         PreviewPayload
             Buffered prefix bytes, full entry size, and truncation flag.
+
+        Raises
+        ------
+        ArchiveValidationError
+            If `max_bytes` is negative.
+        ArchiveNotFoundError
+            If `entry_name` does not exist in the overlay.
+        ArchiveIOError
+            If the overlay session is closed or reading fails.
         """
         if max_bytes < 0:
             raise ArchiveValidationError("Preview byte limit must be non-negative.")
@@ -366,48 +434,15 @@ class BigOverlaySession:
                 truncated=entry.size > 0,
             )
 
-        if entry.size <= max_bytes:
-            try:
-                data = overlay.read_entry(entry.name)
-            except Exception as exc:
-                raise_translated_archive_error(exc, f"read '{entry_name}'")
-            return PreviewPayload(
-                data=data,
-                total_size=entry.size,
-                truncated=False,
-            )
-
-        chunks: list[bytes] = []
-        collected = 0
-        truncated = False
-
-        def on_chunk(chunk: memoryview) -> bool:
-            nonlocal collected, truncated
-            remaining = max_bytes - collected
-            if remaining <= 0:
-                truncated = True
-                return False
-            if len(chunk) >= remaining:
-                chunks.append(bytes(chunk[:remaining]))
-                collected += remaining
-                truncated = True
-                return False
-            chunks.append(bytes(chunk))
-            collected += len(chunk)
-            return True
-
         try:
-            overlay.stream_entry(entry.name, on_chunk)
-        except BigArchiveError as exc:
-            if not truncated:
-                raise_translated_archive_error(exc, f"preview '{entry_name}'")
+            data = overlay.read_entry(entry.name, max_bytes=max_bytes)
         except Exception as exc:
             raise_translated_archive_error(exc, f"preview '{entry_name}'")
 
         return PreviewPayload(
-            data=b"".join(chunks),
+            data=data,
             total_size=entry.size,
-            truncated=True,
+            truncated=entry.size > max_bytes,
         )
 
     def find_overwrites(
@@ -431,49 +466,29 @@ class BigOverlaySession:
         -------
         list[OverwriteEntryInfo]
             Collision records for every existing destination path.
+
+        Raises
+        ------
+        ArchiveValidationError
+            If `output_dir` exists and is not a directory.
+        ArchiveSecurityError
+            If any matching entry fails `lotm` path security validation.
+        ArchiveIOError
+            If the overlay session is closed or filesystem inspection fails.
         """
         overlay = self._require_overlay()
         dest_dir = Path(output_dir)
-        if dest_dir.exists() and not dest_dir.is_dir():
-            raise ArchiveValidationError(
-                f"Extraction destination is not a directory: '{dest_dir}'.",
-            )
-
         try:
-            native_entries = overlay.get_entries(filter_pattern)
+            native_overwrites = overlay.find_overwrites(
+                dest_dir,
+                filter_pattern=filter_pattern,
+            )
         except Exception as exc:
             raise_translated_archive_error(
                 exc,
                 f"check overwrites for '{self._label}'",
             )
-
-        dest_exists = dest_dir.exists()
-        conflicts: list[OverwriteEntryInfo] = []
-        for entry in native_entries:
-            target = validate_extract_target(dest_dir, entry.name)
-            if not dest_exists or not target.exists():
-                continue
-            is_dir = target.is_dir()
-            existing_size = 0
-            if not is_dir:
-                try:
-                    existing_size = target.stat().st_size
-                except OSError as exc:
-                    raise ArchiveIOError(
-                        f"Could not inspect existing file '{target}'.",
-                        str(exc),
-                    ) from exc
-            conflicts.append(
-                OverwriteEntryInfo(
-                    name=entry.name,
-                    size=entry.size,
-                    offset=entry.offset,
-                    target_path=target,
-                    existing_size=existing_size,
-                    is_directory=is_dir,
-                ),
-            )
-        return conflicts
+        return [_overwrite_to_info(item) for item in native_overwrites]
 
     def extract_entry_to_file(
         self,
@@ -498,6 +513,16 @@ class BigOverlaySession:
         -------
         int
             Total number of bytes written to `destination_file`.
+
+        Raises
+        ------
+        ArchiveNotFoundError
+            If `entry_name` is missing or the destination parent directory does
+            not exist.
+        OperationCancelledError
+            If `progress_callback` returns ``False``.
+        ArchiveIOError
+            If the overlay session is closed or disk writes fail.
         """
         overlay = self._require_overlay()
         dest_path = Path(destination_file)
@@ -603,221 +628,47 @@ class BigOverlaySession:
             If ``True``, stages extracted files inside a hidden same-volume
             temporary directory and commits them transactionally with rollback
             on cancellation or I/O errors.
+
+        Raises
+        ------
+        OperationCancelledError
+            If `progress_callback` returns ``False``.
+        ArchiveSecurityError
+            If extraction triggers `lotm` path security or amplification guards.
+        ArchiveValidationError
+            If `output_dir` is not a directory or is missing when
+            `create_directories` is ``False``.
+        ArchiveIOError
+            If the overlay session is closed or disk writes fail.
         """
         overlay = self._require_overlay()
         dest_dir = Path(output_dir)
-        if dest_dir.exists():
-            if not dest_dir.is_dir():
-                raise ArchiveValidationError(
-                    f"Extraction destination is not a directory: '{dest_dir}'.",
-                )
-        elif create_directories:
-            try:
-                dest_dir.mkdir(parents=True, exist_ok=True)
-            except OSError as exc:
-                raise ArchiveIOError(
-                    f"Could not create extraction directory '{dest_dir}'.",
-                    str(exc),
-                ) from exc
-        else:
-            raise ArchiveNotFoundError(
-                f"Extraction directory does not exist: '{dest_dir}'.",
-            )
-
-        try:
-            native_entries = overlay.get_entries(filter_pattern)
-        except Exception as exc:
-            raise_translated_archive_error(exc, f"extract '{self._label}'")
-
-        dest_root = resolve_path(dest_dir)
-        planned: list[tuple[BigOverlayEntry, Path, Path]] = []
-        for entry in native_entries:
-            target = validate_extract_target(dest_root, entry.name)
-            if target.is_dir():
-                raise ArchiveIOError(
-                    f"Cannot overwrite existing directory '{target}' with file "
-                    f"'{entry.name}'.",
-                    str(target),
-                )
-            rel_path = target.relative_to(dest_root)
-            planned.append((entry, target, rel_path))
-
-        if not planned:
-            return
-
-        total_archive_size = sum(entry.size for entry, _t, _r in planned)
-        if safe_mode:
-            self._extract_safe_mode(
-                overlay,
-                dest_root,
-                planned,
-                total_archive_size=total_archive_size,
-                progress_callback=progress_callback,
-            )
-            return
-
-        self._extract_direct(
-            overlay,
-            planned,
-            total_archive_size=total_archive_size,
-            progress_callback=progress_callback,
-        )
-
-    def _stream_into_file(
-        self,
-        overlay: BigOverlay,
-        entry: BigOverlayEntry,
-        target_path: Path,
-        *,
-        total_transferred_before: int,
-        total_archive_size: int,
-        progress_callback: ProgressCallback | None,
-    ) -> int:
-        """Stream a single overlay entry atomically into `target_path`."""
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        written = 0
         was_cancelled = False
-        progress_emitted = False
-        temp_path: Path | None = None
 
+        def on_progress(report: ProgressReport) -> bool:
+            nonlocal was_cancelled
+            if progress_callback is None:
+                return True
+            if not progress_callback(_report_to_info(report)):
+                was_cancelled = True
+                return False
+            return True
+
+        native_callback = on_progress if progress_callback is not None else None
         try:
-            with tempfile.NamedTemporaryFile(
-                mode="wb",
-                dir=target_path.parent,
-                prefix=f".{target_path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp_file:
-                temp_path = Path(tmp_file.name)
-
-                def on_chunk(chunk: memoryview) -> bool:
-                    nonlocal progress_emitted, was_cancelled, written
-                    tmp_file.write(chunk)
-                    written += len(chunk)
-                    if progress_callback is not None:
-                        progress_emitted = True
-                        info = ProgressInfo(
-                            entry_name=entry.name,
-                            bytes_transferred=written,
-                            file_size=entry.size,
-                            total_bytes_transferred=total_transferred_before + written,
-                            total_archive_size=total_archive_size,
-                        )
-                        if not progress_callback(info):
-                            was_cancelled = True
-                            return False
-                    return True
-
-                overlay.stream_entry(entry.name, on_chunk)
-                if was_cancelled:
-                    raise OperationCancelledError(
-                        f"Cancelled extracting '{self._label}'.",
-                    )
-                if (
-                    entry.size == 0
-                    and progress_callback is not None
-                    and not progress_emitted
-                ):
-                    info = ProgressInfo(
-                        entry_name=entry.name,
-                        bytes_transferred=0,
-                        file_size=0,
-                        total_bytes_transferred=total_transferred_before,
-                        total_archive_size=total_archive_size,
-                    )
-                    if not progress_callback(info):
-                        was_cancelled = True
-                        raise OperationCancelledError(
-                            f"Cancelled extracting '{self._label}'.",
-                        )
-                tmp_file.flush()
-            os.replace(temp_path, target_path)
-            temp_path = None
+            overlay.extract_all(
+                dest_dir,
+                progress_callback=native_callback,
+                filter_pattern=filter_pattern,
+                create_directories=create_directories,
+                safe_mode=safe_mode,
+            )
         except Exception as exc:
-            if temp_path is not None:
-                with contextlib.suppress(OSError):
-                    temp_path.unlink(missing_ok=True)
             raise_translated_archive_error(
                 exc,
                 f"extract '{self._label}'",
                 was_cancelled=was_cancelled,
             )
-
-        return total_transferred_before + written
-
-    def _extract_direct(
-        self,
-        overlay: BigOverlay,
-        planned: list[tuple[BigOverlayEntry, Path, Path]],
-        *,
-        total_archive_size: int,
-        progress_callback: ProgressCallback | None,
-    ) -> None:
-        """Extract winning overlay entries directly into their final paths."""
-        total_transferred = 0
-        for entry, target, _rel_path in planned:
-            total_transferred = self._stream_into_file(
-                overlay,
-                entry,
-                target,
-                total_transferred_before=total_transferred,
-                total_archive_size=total_archive_size,
-                progress_callback=progress_callback,
-            )
-
-    def _extract_safe_mode(
-        self,
-        overlay: BigOverlay,
-        dest_root: Path,
-        planned: list[tuple[BigOverlayEntry, Path, Path]],
-        *,
-        total_archive_size: int,
-        progress_callback: ProgressCallback | None,
-    ) -> None:
-        """Stage entries in a hidden temp folder and commit with rollback on failure."""
-        token = uuid.uuid4().hex
-        stage_dir = dest_root / f".lotm-forge-stage-{token}"
-        backup_dir = dest_root / f".lotm-forge-backup-{token}"
-        staged_pairs: list[tuple[Path, Path, Path]] = []
-        committed_new: list[Path] = []
-        backed_up: list[tuple[Path, Path]] = []
-
-        try:
-            stage_dir.mkdir(parents=True, exist_ok=True)
-            total_transferred = 0
-            for entry, target, rel_path in planned:
-                staged_file = stage_dir / rel_path
-                total_transferred = self._stream_into_file(
-                    overlay,
-                    entry,
-                    staged_file,
-                    total_transferred_before=total_transferred,
-                    total_archive_size=total_archive_size,
-                    progress_callback=progress_callback,
-                )
-                staged_pairs.append((staged_file, target, rel_path))
-
-            for staged_file, target, rel_path in staged_pairs:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if target.exists():
-                    backup_file = backup_dir / rel_path
-                    backup_file.parent.mkdir(parents=True, exist_ok=True)
-                    os.replace(target, backup_file)
-                    backed_up.append((backup_file, target))
-                else:
-                    committed_new.append(target)
-                os.replace(staged_file, target)
-        except Exception as exc:
-            for created in reversed(committed_new):
-                with contextlib.suppress(OSError):
-                    created.unlink(missing_ok=True)
-            for backup_file, original in reversed(backed_up):
-                with contextlib.suppress(OSError):
-                    os.replace(backup_file, original)
-            raise_translated_archive_error(exc, f"extract '{self._label}'")
-        finally:
-            shutil.rmtree(stage_dir, ignore_errors=True)
-            shutil.rmtree(backup_dir, ignore_errors=True)
 
 
 __all__ = [

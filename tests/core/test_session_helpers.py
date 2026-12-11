@@ -63,7 +63,7 @@ class _FakeNativeArchive:
             None
         )
         self.extract_all_calls: list[tuple[Path, str, bool, bool]] = []
-        self.read_entry_fn: Callable[[Any], bytes] | None = None
+        self.read_entry_fn: Callable[[Any, int | None], bytes] | None = None
         self.stream_entry_fn: (
             Callable[[Any, Callable[[memoryview], bool | None]], None] | None
         ) = None
@@ -100,9 +100,9 @@ class _FakeNativeArchive:
             (output_dir, filter_pattern, create_directories, safe_mode),
         )
 
-    def read_entry(self, entry: Any) -> bytes:
+    def read_entry(self, entry: Any, max_bytes: int | None = None) -> bytes:
         assert self.read_entry_fn is not None
-        return self.read_entry_fn(entry)
+        return self.read_entry_fn(entry, max_bytes)
 
     def stream_entry(
         self,
@@ -223,55 +223,39 @@ def test_resolve_and_get_entries_error_translation(
         session.get_entries()
 
 
-def test_read_preview_multi_chunk_and_error_branches(
+def test_read_preview_bounded_and_error_branches(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     session, fake = _make_fake_session(monkeypatch, tmp_path)
     fake.resolve_fn = lambda name: _FakeEntry(name=name, size=10)
 
-    def fail_read(_entry: Any) -> bytes:
+    def fail_read(_entry: Any, _max_bytes: int | None = None) -> bytes:
         raise BigArchiveError("read failed")
 
     fake.read_entry_fn = fail_read
     with pytest.raises(ArchiveIOError):
         session.read_preview("small.ini", max_bytes=20)
 
-    def stream_multi_chunk(
-        _entry: Any,
-        cb: Callable[[memoryview], bool | None],
-    ) -> None:
-        assert cb(memoryview(b"abc")) is True
-        assert cb(memoryview(b"def")) is True
-        assert cb(memoryview(b"ghij")) is False
-        # Extra callback after cap tests remaining <= 0 guard.
-        assert cb(memoryview(b"extra")) is False
+    def fail_unexpected(_entry: Any, _max_bytes: int | None = None) -> bytes:
+        raise RuntimeError("unexpected read error")
 
-    fake.stream_entry_fn = stream_multi_chunk
+    fake.read_entry_fn = fail_unexpected
+    with pytest.raises(ArchiveError):
+        session.read_preview("small.ini", max_bytes=20)
+
+    captured_caps: list[int | None] = []
+
+    def bounded_read(_entry: Any, max_bytes: int | None = None) -> bytes:
+        captured_caps.append(max_bytes)
+        return b"abcdefgh"[:max_bytes]
+
+    fake.read_entry_fn = bounded_read
     payload = session.read_preview("big.ini", max_bytes=8)
     assert payload.data == b"abcdefgh"
     assert payload.total_size == 10
     assert payload.truncated is True
-
-    def stream_raises_io(
-        _entry: Any,
-        _cb: Callable[[memoryview], bool | None],
-    ) -> None:
-        raise BigArchiveError("stream interrupted")
-
-    fake.stream_entry_fn = stream_raises_io
-    with pytest.raises(ArchiveIOError):
-        session.read_preview("big.ini", max_bytes=4)
-
-    def stream_raises_unexpected(
-        _entry: Any,
-        _cb: Callable[[memoryview], bool | None],
-    ) -> None:
-        raise RuntimeError("unexpected stream error")
-
-    fake.stream_entry_fn = stream_raises_unexpected
-    with pytest.raises(ArchiveError):
-        session.read_preview("big.ini", max_bytes=4)
+    assert captured_caps == [8]
 
 
 def test_extract_entry_zero_byte_fallback_and_temp_creation_error(

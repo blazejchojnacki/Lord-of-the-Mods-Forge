@@ -41,7 +41,6 @@ from .paths import (
     normalize_virtual_path,
     normalized_path_parts,
     resolve_path,
-    validate_extract_target,
 )
 from .session import (
     ArchiveEntryInfo,
@@ -122,5 +121,4 @@ __all__ = [
     "normalized_path_parts",
     "pack_directory",
     "resolve_path",
-    "validate_extract_target",
 ]

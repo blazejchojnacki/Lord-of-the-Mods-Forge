@@ -9,7 +9,6 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
-import os
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -17,7 +16,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from lotm.big import BigArchiveError, pack_to_memory
+from lotm.big import (
+    BigArchiveError,
+    BigEntryNotFoundError,
+    pack_to_memory,
+)
 
 import lotm_forge.core.overlay as overlay_module
 from lotm_forge.core.errors import (
@@ -76,8 +79,11 @@ class _FakeNativeOverlay:
         self.closed = False
         self.mounted_archives = mounted
         self.resolve_fn: Callable[[str], _FakeOverlayEntry] | None = None
+        self.resolve_all_fn: Callable[[str], list[_FakeOverlayEntry]] | None = None
         self.get_entries_fn: Callable[[str], list[_FakeOverlayEntry]] | None = None
-        self.read_entry_fn: Callable[[str], bytes] | None = None
+        self.find_overwrites_fn: Callable[[Path, str], list[Any]] | None = None
+        self.extract_all_fn: Callable[..., None] | None = None
+        self.read_entry_fn: Callable[[str, int | None], bytes] | None = None
         self.stream_entry_fn: (
             Callable[[str, Callable[[memoryview], bool | None]], None] | None
         ) = None
@@ -89,13 +95,43 @@ class _FakeNativeOverlay:
         assert self.resolve_fn is not None
         return self.resolve_fn(entry_name)
 
+    def resolve_all(self, entry_name: str) -> list[_FakeOverlayEntry]:
+        assert self.resolve_all_fn is not None
+        return self.resolve_all_fn(entry_name)
+
     def get_entries(self, filter_pattern: str = "") -> list[_FakeOverlayEntry]:
         assert self.get_entries_fn is not None
         return self.get_entries_fn(filter_pattern)
 
-    def read_entry(self, entry_name: str) -> bytes:
+    def find_overwrites(
+        self,
+        output_dir: Path,
+        filter_pattern: str = "",
+    ) -> list[Any]:
+        assert self.find_overwrites_fn is not None
+        return self.find_overwrites_fn(output_dir, filter_pattern)
+
+    def extract_all(
+        self,
+        output_dir: Path,
+        *,
+        progress_callback: Any = None,
+        filter_pattern: str = "",
+        create_directories: bool = True,
+        safe_mode: bool = False,
+    ) -> None:
+        assert self.extract_all_fn is not None
+        self.extract_all_fn(
+            output_dir,
+            progress_callback=progress_callback,
+            filter_pattern=filter_pattern,
+            create_directories=create_directories,
+            safe_mode=safe_mode,
+        )
+
+    def read_entry(self, entry_name: str, max_bytes: int | None = None) -> bytes:
         assert self.read_entry_fn is not None
-        return self.read_entry_fn(entry_name)
+        return self.read_entry_fn(entry_name, max_bytes)
 
     def stream_entry(
         self,
@@ -222,7 +258,7 @@ def test_overlay_find_overwrites_and_extract_direct_and_safe_mode(
             session.find_overwrites(not_a_dir)
         with pytest.raises(ArchiveValidationError):
             session.extract(not_a_dir)
-        with pytest.raises(ArchiveNotFoundError):
+        with pytest.raises(ArchiveValidationError):
             session.extract(out_dir, create_directories=False)
 
         # Single-entry extraction (normal, zero-byte with progress, cancelled, bad dir).
@@ -334,33 +370,11 @@ def test_overlay_find_overwrites_and_extract_direct_and_safe_mode(
         assert existing_weapon.read_bytes() == b"old-weapon"
         assert not (safe_dir / "data" / "new.txt").exists()
 
-        # Safe-mode rollback restores overwritten files and cleans new files on error.
-        real_replace = os.replace
-        replace_calls = 0
-
-        def fail_second_commit(src: Any, dst: Any) -> None:
-            nonlocal replace_calls
-            if ".lotm-forge-stage-" in str(src):
-                replace_calls += 1
-                if replace_calls == 2:
-                    raise OSError("disk full during commit")
-            real_replace(src, dst)
-
-        with monkeypatch.context() as mp:
-            mp.setattr(os, "replace", fail_second_commit)
-            with pytest.raises(ArchiveIOError, match="disk full during commit"):
-                session.extract(safe_dir, safe_mode=True)
-        assert existing_weapon.read_bytes() == b"old-weapon"
-        assert not (safe_dir / "data" / "new.txt").exists()
-        # No hidden staging/backup directories left behind.
-        leftovers = [p.name for p in safe_dir.iterdir() if ".lotm-forge-" in p.name]
-        assert leftovers == []
-
-        # Safe-mode commit succeeds and overwrites cleanly.
+        # Safe-mode commit succeeds and overwrites cleanly without leaving staging dirs.
         session.extract(safe_dir, safe_mode=True)
         assert existing_weapon.read_bytes() == b"Damage = 99\n" * 16
         assert (safe_dir / "data" / "new.txt").read_bytes() == b"patch-only"
-        leftovers = [p.name for p in safe_dir.iterdir() if ".lotm-forge-" in p.name]
+        leftovers = [p.name for p in safe_dir.iterdir() if ".lotm_stg_" in p.name]
         assert leftovers == []
 
 
@@ -386,103 +400,51 @@ def test_overlay_error_translation_and_edge_branches(
     with pytest.raises(ArchiveError):
         session.read_preview("a.ini", max_bytes=16)
 
+    fake.resolve_all_fn = lambda _n: (_ for _ in ()).throw(
+        BigEntryNotFoundError("missing"),
+    )
+    with pytest.raises(ArchiveNotFoundError):
+        session.resolve_override_chain("missing.ini")
+
+    fake.resolve_all_fn = lambda _n: (_ for _ in ()).throw(BigArchiveError("io boom"))
+    with pytest.raises(ArchiveIOError):
+        session.resolve_override_chain("a.ini")
+
     fake.get_entries_fn = lambda _p: (_ for _ in ()).throw(BigArchiveError("bad idx"))
     with pytest.raises(ArchiveIOError):
         session.get_entries()
+
+    fake.find_overwrites_fn = lambda _d, _p: (_ for _ in ()).throw(
+        BigArchiveError("scan fail"),
+    )
     with pytest.raises(ArchiveIOError):
         session.find_overwrites(tmp_path)
+
+    fake.extract_all_fn = lambda *_a, **_kw: (_ for _ in ()).throw(
+        BigArchiveError("extract fail"),
+    )
     with pytest.raises(ArchiveIOError):
         session.extract(tmp_path)
 
-    # Preview multi-chunk truncation and stream error translation.
+    # Preview bounded read and error translation.
     fake_entry = _FakeOverlayEntry("big.ini", 10, 0, archive_path, 0)
     fake.resolve_fn = lambda _n: fake_entry
-    fake.read_entry_fn = lambda _n: (_ for _ in ()).throw(BigArchiveError("read fail"))
+    fake.read_entry_fn = lambda _n, _m=None: (_ for _ in ()).throw(
+        BigArchiveError("read fail"),
+    )
     with pytest.raises(ArchiveIOError):
         session.read_preview("big.ini", max_bytes=20)
 
-    def stream_chunks(
-        _name: str,
-        cb: Callable[[memoryview], bool | None],
-    ) -> None:
-        assert cb(memoryview(b"abc")) is True
-        assert cb(memoryview(b"def")) is True
-        assert cb(memoryview(b"ghij")) is False
-        assert cb(memoryview(b"extra")) is False
-
-    fake.stream_entry_fn = stream_chunks
-    payload = session.read_preview("big.ini", max_bytes=8)
-    assert payload.data == b"abcdefgh"
-    assert payload.truncated is True
-
-    def stream_cancel_raises(
-        _name: str,
-        cb: Callable[[memoryview], bool | None],
-    ) -> None:
-        cb(memoryview(b"abcdefghij"))
-        raise BigArchiveError("stopped by callback")
-
-    fake.stream_entry_fn = stream_cancel_raises
-    assert session.read_preview("big.ini", max_bytes=4).data == b"abcd"
-
-    fake.stream_entry_fn = lambda _n, _cb: (_ for _ in ()).throw(
-        BigArchiveError("broken stream"),
-    )
-    with pytest.raises(ArchiveIOError):
-        session.read_preview("big.ini", max_bytes=4)
-
-    fake.stream_entry_fn = lambda _n, _cb: (_ for _ in ()).throw(
-        RuntimeError("unexpected stream"),
+    fake.read_entry_fn = lambda _n, _m=None: (_ for _ in ()).throw(
+        RuntimeError("unexpected read"),
     )
     with pytest.raises(ArchiveError):
         session.read_preview("big.ini", max_bytes=4)
 
-    # Zero-byte cancellation during directory extract + mkdir OSError + stat OSError.
-    empty_entry = _FakeOverlayEntry("empty.txt", 0, 0, archive_path, 0)
-    fake.get_entries_fn = lambda _p: [empty_entry]
-    fake.stream_entry_fn = lambda _n, _cb: None
-    with pytest.raises(OperationCancelledError):
-        session.extract(
-            tmp_path / "cancel_empty_dir",
-            progress_callback=lambda _info: False,
-        )
-
-    existing_file = tmp_path / "stat_fail" / "empty.txt"
-    existing_file.parent.mkdir()
-    existing_file.write_bytes(b"123")
-    resolved_existing = existing_file.resolve()
-
-    class _BadStatPath(Path):
-        def exists(self, *, follow_symlinks: bool = True) -> bool:
-            return True
-
-        def is_dir(self) -> bool:
-            return False
-
-        def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
-            raise OSError("stat denied")
-
-    with monkeypatch.context() as mp:
-        mp.setattr(
-            overlay_module,
-            "validate_extract_target",
-            lambda _out, _vp: _BadStatPath(resolved_existing),
-        )
-        with pytest.raises(ArchiveIOError, match="Could not inspect existing file"):
-            session.find_overwrites(existing_file.parent)
-
-    def fail_mkdir(
-        self: Path,
-        mode: int = 0o777,
-        parents: bool = False,
-        exist_ok: bool = False,
-    ) -> None:
-        raise OSError("mkdir denied")
-
-    with monkeypatch.context() as mp:
-        mp.setattr(Path, "mkdir", fail_mkdir)
-        with pytest.raises(ArchiveIOError, match="Could not create extraction"):
-            session.extract(tmp_path / "uncreatable")
+    fake.read_entry_fn = lambda _n, max_bytes=None: b"abcdefghij"[:max_bytes]
+    payload = session.read_preview("big.ini", max_bytes=8)
+    assert payload.data == b"abcdefgh"
+    assert payload.truncated is True
 
     def fail_temp(*_args: Any, **_kwargs: Any) -> Any:
         raise OSError("temp denied")
@@ -491,8 +453,6 @@ def test_overlay_error_translation_and_edge_branches(
         mp.setattr(tempfile, "NamedTemporaryFile", fail_temp)
         with pytest.raises(ArchiveIOError):
             session.extract_entry_to_file("big.ini", tmp_path / "never.ini")
-        with pytest.raises(ArchiveIOError):
-            session.extract(tmp_path / "direct_temp_fail")
 
     # Closing an already-closed underlying native overlay is a safe no-op.
     fake.closed = True

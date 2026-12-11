@@ -68,6 +68,7 @@ class ExtractableArchiveSession(ArchiveSessionProtocol, Protocol):
 
 
 type SessionFactory = Callable[[Path], ExtractableArchiveSession]
+type PreviewPrepareFn = Callable[[ArchiveEntryInfo, PreviewPayload], object]
 
 
 class PackCallable(Protocol):
@@ -118,10 +119,13 @@ class ReadPreviewResult:
         Virtual path of the previewed archive entry.
     payload : PreviewPayload
         Loaded bytes, full size, and truncation flag.
+    prepared : object | None, default=None
+        Optional viewer-specific pre-parsed payload computed off the UI thread.
     """
 
     entry_name: str
     payload: PreviewPayload
+    prepared: object | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,6 +262,10 @@ class ReadPreviewJob(BaseJob):
         Virtual path of the entry to read.
     max_bytes : int
         Maximum number of bytes to buffer in memory.
+    entry : ArchiveEntryInfo | None, default=None
+        Optional metadata record passed to `prepare_fn`; synthesized if omitted.
+    prepare_fn : PreviewPrepareFn | None, default=None
+        Optional pure-Python callback preparing viewer data off the UI thread.
     """
 
     def __init__(
@@ -265,10 +273,15 @@ class ReadPreviewJob(BaseJob):
         session: ArchiveSessionProtocol,
         entry_name: str,
         max_bytes: int,
+        *,
+        entry: ArchiveEntryInfo | None = None,
+        prepare_fn: PreviewPrepareFn | None = None,
     ) -> None:
         self._archive_session = session
         self._entry_name = entry_name
         self._max_bytes = max_bytes
+        self._entry = entry
+        self._prepare_fn = prepare_fn
         super().__init__(
             f"preview '{entry_name}'",
             session=session,
@@ -281,13 +294,30 @@ class ReadPreviewJob(BaseJob):
         return self._entry_name
 
     def execute(self) -> ReadPreviewResult:
-        """Read up to `max_bytes` from the leased session."""
+        """Read up to `max_bytes` from the leased session and optionally prepare it."""
         payload = self._archive_session.read_preview(
             self._entry_name,
             self._max_bytes,
         )
         self.cancel_token.raise_if_cancelled(f"Cancelled {self.description}.")
-        return ReadPreviewResult(entry_name=self._entry_name, payload=payload)
+        prepared: object | None = None
+        if self._prepare_fn is not None:
+            entry_info = (
+                self._entry
+                if self._entry is not None
+                else ArchiveEntryInfo(
+                    name=self._entry_name,
+                    size=payload.total_size,
+                    offset=0,
+                )
+            )
+            prepared = self._prepare_fn(entry_info, payload)
+            self.cancel_token.raise_if_cancelled(f"Cancelled {self.description}.")
+        return ReadPreviewResult(
+            entry_name=self._entry_name,
+            payload=payload,
+            prepared=prepared,
+        )
 
 
 class CheckOverwritesJob(BaseJob):
@@ -507,6 +537,7 @@ __all__ = [
     "PackCallable",
     "PackDirectoryJob",
     "PackDirectoryResult",
+    "PreviewPrepareFn",
     "ReadPreviewJob",
     "ReadPreviewResult",
     "SessionFactory",

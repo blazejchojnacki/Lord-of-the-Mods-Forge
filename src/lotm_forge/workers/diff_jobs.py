@@ -22,12 +22,13 @@ from lotm_forge.core.diff import (
     create_delta_patch,
 )
 from lotm_forge.core.session import (
+    ArchiveEntryInfo,
     ArchiveSessionProtocol,
     PreviewPayload,
     ProgressCallback,
 )
 
-from .archive_jobs import ExtractableArchiveSession
+from .archive_jobs import ExtractableArchiveSession, PreviewPrepareFn
 from .job_manager import DEFAULT_PROGRESS_INTERVAL_SEC, BaseJob, JobCategory
 
 
@@ -97,11 +98,17 @@ class ReadDiffPreviewResult:
         Memory-capped payload from the base archive, or ``None`` if absent.
     target_payload : PreviewPayload | None
         Memory-capped payload from the target archive, or ``None`` if absent.
+    base_prepared : object | None, default=None
+        Optional pre-parsed preview data for the baseline entry.
+    target_prepared : object | None, default=None
+        Optional pre-parsed preview data for the target entry.
     """
 
     entry_name: str
     base_payload: PreviewPayload | None
     target_payload: PreviewPayload | None
+    base_prepared: object | None = None
+    target_prepared: object | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,6 +219,12 @@ class ReadDiffPreviewJob(BaseJob):
         Optional baseline archive session (``None`` for added entries).
     target_session : ArchiveSessionProtocol | None, default=None
         Optional target archive session (``None`` for removed entries).
+    base_entry : ArchiveEntryInfo | None, default=None
+        Optional metadata record passed to `prepare_fn` for the baseline side.
+    target_entry : ArchiveEntryInfo | None, default=None
+        Optional metadata record passed to `prepare_fn` for the target side.
+    prepare_fn : PreviewPrepareFn | None, default=None
+        Optional pure-Python callback preparing viewer data off the UI thread.
     """
 
     def __init__(
@@ -221,11 +234,17 @@ class ReadDiffPreviewJob(BaseJob):
         *,
         base_session: ArchiveSessionProtocol | None = None,
         target_session: ArchiveSessionProtocol | None = None,
+        base_entry: ArchiveEntryInfo | None = None,
+        target_entry: ArchiveEntryInfo | None = None,
+        prepare_fn: PreviewPrepareFn | None = None,
     ) -> None:
         self._entry_name = entry_name
         self._max_bytes = max_bytes
         self._base_session = base_session
         self._target_session = target_session
+        self._base_entry = base_entry
+        self._target_entry = target_entry
+        self._prepare_fn = prepare_fn
         leased = tuple(
             sess for sess in (base_session, target_session) if sess is not None
         )
@@ -240,26 +259,47 @@ class ReadDiffPreviewJob(BaseJob):
         """Virtual archive path targeted for side-by-side preview."""
         return self._entry_name
 
+    def _read_and_prepare_side(
+        self,
+        session: ArchiveSessionProtocol | None,
+        entry_info: ArchiveEntryInfo | None,
+    ) -> tuple[PreviewPayload | None, object | None]:
+        """Read one side's preview payload and run optional off-thread preparation."""
+        if session is None:
+            return None, None
+        payload = session.read_preview(self._entry_name, self._max_bytes)
+        self.cancel_token.raise_if_cancelled(f"Cancelled {self.description}.")
+        if self._prepare_fn is None:
+            return payload, None
+        effective_entry = (
+            entry_info
+            if entry_info is not None
+            else ArchiveEntryInfo(
+                name=self._entry_name,
+                size=payload.total_size,
+                offset=0,
+            )
+        )
+        prepared = self._prepare_fn(effective_entry, payload)
+        self.cancel_token.raise_if_cancelled(f"Cancelled {self.description}.")
+        return payload, prepared
+
     def execute(self) -> ReadDiffPreviewResult:
         """Read memory-capped payloads from each present side of the comparison."""
-        base_payload: PreviewPayload | None = None
-        target_payload: PreviewPayload | None = None
-        if self._base_session is not None:
-            base_payload = self._base_session.read_preview(
-                self._entry_name,
-                self._max_bytes,
-            )
-            self.cancel_token.raise_if_cancelled(f"Cancelled {self.description}.")
-        if self._target_session is not None:
-            target_payload = self._target_session.read_preview(
-                self._entry_name,
-                self._max_bytes,
-            )
-            self.cancel_token.raise_if_cancelled(f"Cancelled {self.description}.")
+        base_payload, base_prepared = self._read_and_prepare_side(
+            self._base_session,
+            self._base_entry,
+        )
+        target_payload, target_prepared = self._read_and_prepare_side(
+            self._target_session,
+            self._target_entry,
+        )
         return ReadDiffPreviewResult(
             entry_name=self._entry_name,
             base_payload=base_payload,
             target_payload=target_payload,
+            base_prepared=base_prepared,
+            target_prepared=target_prepared,
         )
 
 

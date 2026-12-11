@@ -341,3 +341,98 @@ def test_diff_jobs_async_with_job_manager(qtbot: QtBot, tmp_path: Path) -> None:
         assert len(cancelled) == 2
     finally:
         manager.shutdown()
+
+
+def test_read_diff_preview_job_prepare_fn_and_single_side(
+    qtbot: QtBot,
+    tmp_path: Path,
+) -> None:
+    base_sess = _FakeDiffSession(tmp_path / "base.big", b"Object Base\nEnd\n")
+    target_sess = _FakeDiffSession(tmp_path / "target.big", b"Object Target\nEnd\n")
+    base_entry = ArchiveEntryInfo("data\\ini\\unit.ini", 16, 10)
+    target_entry = ArchiveEntryInfo("data\\ini\\unit.ini", 18, 20)
+
+    def prepare(entry: ArchiveEntryInfo, payload: PreviewPayload) -> tuple[str, int]:
+        return (entry.name, len(payload.data))
+
+    manager = JobManager(max_threads=1)
+    results: list[object] = []
+    cancelled: list[str] = []
+    manager.job_succeeded.connect(lambda _jid, res: results.append(res))
+    manager.job_cancelled.connect(lambda _jid, reason: cancelled.append(reason))
+
+    try:
+        both_job = ReadDiffPreviewJob(
+            "data\\ini\\unit.ini",
+            256,
+            base_session=base_sess,
+            target_session=target_sess,
+            base_entry=base_entry,
+            target_entry=target_entry,
+            prepare_fn=prepare,
+        )
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            manager.submit(both_job)
+        both_res = results[0]
+        assert isinstance(both_res, ReadDiffPreviewResult)
+        assert both_res.base_prepared == ("data\\ini\\unit.ini", 16)
+        assert both_res.target_prepared == ("data\\ini\\unit.ini", 18)
+
+        # Added-only entry (base_session=None) synthesizes target ArchiveEntryInfo.
+        target_only = ReadDiffPreviewJob(
+            "data\\ini\\added.ini",
+            256,
+            base_session=None,
+            target_session=target_sess,
+            prepare_fn=prepare,
+        )
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            manager.submit(target_only)
+        added_res = results[1]
+        assert isinstance(added_res, ReadDiffPreviewResult)
+        assert added_res.base_payload is None
+        assert added_res.base_prepared is None
+        assert added_res.target_prepared == ("data\\ini\\added.ini", 18)
+
+        # Cancel during prepare_fn aborts cleanly.
+        def prepare_cancel(
+            _entry: ArchiveEntryInfo, _payload: PreviewPayload
+        ) -> object:
+            cancel_job.cancel()
+            return None
+
+        cancel_job = ReadDiffPreviewJob(
+            "data\\ini\\unit.ini",
+            256,
+            base_session=base_sess,
+            target_session=target_sess,
+            prepare_fn=prepare_cancel,
+        )
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            manager.submit(cancel_job)
+        assert len(cancelled) == 1
+    finally:
+        manager.shutdown()
+
+    # Synchronous execute() check for deterministic coverage tracing.
+    sync_both = ReadDiffPreviewJob(
+        "data\\ini\\unit.ini",
+        256,
+        base_session=base_sess,
+        target_session=target_sess,
+        base_entry=base_entry,
+        target_entry=target_entry,
+        prepare_fn=prepare,
+    ).execute()
+    assert sync_both.base_prepared == ("data\\ini\\unit.ini", 16)
+    assert sync_both.target_prepared == ("data\\ini\\unit.ini", 18)
+
+    sync_synth = ReadDiffPreviewJob(
+        "data\\ini\\added.ini",
+        256,
+        base_session=None,
+        target_session=target_sess,
+        prepare_fn=prepare,
+    ).execute()
+    assert sync_synth.base_prepared is None
+    assert sync_synth.target_prepared == ("data\\ini\\added.ini", 18)

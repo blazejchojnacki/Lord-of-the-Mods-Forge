@@ -46,6 +46,7 @@ from .format_options import (
     StrFormatOptionsSpec,
 )
 from .ini_document import (
+    MAX_INI_FILE_SIZE,
     IniDiagnosticInfo,
     IniDocumentSession,
     IniNodeKind,
@@ -105,6 +106,7 @@ from .settings import (
     get_logs_dir,
 )
 from .str_document import (
+    MAX_STR_FILE_SIZE,
     StrDocumentSession,
     StrEntrySnapshot,
     StrPreviewSnapshot,
@@ -121,9 +123,11 @@ __all__ = [
     "DEFAULT_PREVIEW_MAX_HEX_BYTES",
     "DEFAULT_PREVIEW_MAX_TEXT_BYTES",
     "LOTM_VERSION",
+    "MAX_INI_FILE_SIZE",
     "MAX_PREVIEW_MAX_HEX_BYTES",
     "MAX_PREVIEW_MAX_TEXT_BYTES",
     "MAX_RECENT_FILES",
+    "MAX_STR_FILE_SIZE",
     "MIN_PREVIEW_MAX_HEX_BYTES",
     "MIN_PREVIEW_MAX_TEXT_BYTES",
     "AllowedDelimiterSpec",

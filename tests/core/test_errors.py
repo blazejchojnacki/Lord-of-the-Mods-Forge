@@ -17,6 +17,36 @@ from lotm.big import (
     BigFormatError,
     BigSecurityError,
 )
+from lotm.ini import (
+    IniAmbiguousMatchError,
+)
+from lotm.ini import (
+    IniError as LotmIniError,
+)
+from lotm.ini import (
+    IniIoError as LotmIniIoError,
+)
+from lotm.ini import (
+    IniParseError as LotmIniParseError,
+)
+from lotm.ini import (
+    IniSecurityError as LotmIniSecurityError,
+)
+from lotm.strings import (
+    StrAmbiguousMatchError,
+)
+from lotm.strings import (
+    StrError as LotmStrError,
+)
+from lotm.strings import (
+    StrIoError as LotmStrIoError,
+)
+from lotm.strings import (
+    StrParseError as LotmStrParseError,
+)
+from lotm.strings import (
+    StrSecurityError as LotmStrSecurityError,
+)
 
 from lotm_forge.core.errors import (
     ArchiveError,
@@ -26,8 +56,20 @@ from lotm_forge.core.errors import (
     ArchiveSecurityError,
     ArchiveValidationError,
     ForgeError,
+    IniError,
+    IniIOError,
+    IniParseForgeError,
+    IniSecurityForgeError,
+    IniValidationError,
     OperationCancelledError,
+    StrDocumentError,
+    StrIOError,
+    StrParseForgeError,
+    StrSecurityForgeError,
+    StrValidationError,
     raise_translated_archive_error,
+    raise_translated_ini_error,
+    raise_translated_str_error,
 )
 
 
@@ -89,4 +131,91 @@ def test_translate_maps_native_and_stdlib_exceptions(
         raise_translated_archive_error(source_exc, "process archive")
     assert exc_info.value.__cause__ is source_exc
     assert "process archive" in exc_info.value.user_message
+    assert exc_info.value.detail == str(source_exc)
+
+
+def test_ini_parse_forge_error_line_and_column_attributes() -> None:
+    err = IniParseForgeError("Parse failed", "unexpected End", line=12, column=4)
+    assert err.line == 12
+    assert err.column == 4
+
+
+def test_translate_ini_passes_through_existing_forge_error() -> None:
+    original = IniValidationError("Invalid value", "out of range")
+    with pytest.raises(IniValidationError) as exc_info:
+        raise_translated_ini_error(original, "edit INI")
+    assert exc_info.value is original
+
+
+class _LineAwareIniParseError(LotmIniParseError):
+    """Stub IniParseError exposing optional line/column metadata."""
+
+    line = 7
+    column = 3
+
+
+def test_translate_ini_parse_extracts_optional_line_and_column() -> None:
+    native = _LineAwareIniParseError("syntax error")
+    with pytest.raises(IniParseForgeError) as exc_info:
+        raise_translated_ini_error(native, "parse INI")
+    assert exc_info.value.line == 7
+    assert exc_info.value.column == 3
+
+
+@pytest.mark.parametrize(
+    ("source_exc", "expected_type"),
+    [
+        (LotmIniSecurityError("depth exceeded"), IniSecurityForgeError),
+        (LotmIniParseError("missing End"), IniParseForgeError),
+        (LotmIniIoError("read failed"), IniIOError),
+        (FileNotFoundError("missing.ini"), IniIOError),
+        (NotADirectoryError("not a dir"), IniIOError),
+        (OSError("disk error"), IniIOError),
+        (IniAmbiguousMatchError("multiple matches"), IniValidationError),
+        (LotmIniError("generic ini fault"), IniError),
+        (ValueError("bad node path"), IniValidationError),
+        (RuntimeError("unexpected"), IniError),
+    ],
+)
+def test_translate_maps_ini_exceptions(
+    source_exc: Exception,
+    expected_type: type[ForgeError],
+) -> None:
+    with pytest.raises(expected_type) as exc_info:
+        raise_translated_ini_error(source_exc, "load INI")
+    assert exc_info.value.__cause__ is source_exc
+    assert "load INI" in exc_info.value.user_message
+    assert exc_info.value.detail == str(source_exc)
+
+
+def test_translate_str_passes_through_existing_forge_error() -> None:
+    original = StrValidationError("Bad STR", "newline")
+    with pytest.raises(StrValidationError) as exc_info:
+        raise_translated_str_error(original, "edit STR")
+    assert exc_info.value is original
+
+
+@pytest.mark.parametrize(
+    ("source_exc", "expected_type"),
+    [
+        (LotmStrSecurityError("size exceeded"), StrSecurityForgeError),
+        (LotmStrParseError("unclosed quote"), StrParseForgeError),
+        (LotmStrIoError("write failed"), StrIOError),
+        (FileNotFoundError("lotr.str"), StrIOError),
+        (NotADirectoryError("not a dir"), StrIOError),
+        (OSError("permission denied"), StrIOError),
+        (StrAmbiguousMatchError("ambiguous key"), StrValidationError),
+        (LotmStrError("generic str fault"), StrDocumentError),
+        (ValueError("invalid identifier"), StrValidationError),
+        (RuntimeError("unexpected"), StrDocumentError),
+    ],
+)
+def test_translate_maps_str_exceptions(
+    source_exc: Exception,
+    expected_type: type[ForgeError],
+) -> None:
+    with pytest.raises(expected_type) as exc_info:
+        raise_translated_str_error(source_exc, "load STR")
+    assert exc_info.value.__cause__ is source_exc
+    assert "load STR" in exc_info.value.user_message
     assert exc_info.value.detail == str(source_exc)

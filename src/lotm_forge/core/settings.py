@@ -19,6 +19,11 @@ from pathlib import Path
 from lotm_forge import APP_SHORT_NAME
 
 from .errors import SettingsError
+from .format_options import (
+    FormatPreset,
+    IniFormatOptionsSpec,
+    StrFormatOptionsSpec,
+)
 
 logger = logging.getLogger("lotm_forge.core.settings")
 
@@ -30,6 +35,7 @@ MIN_PREVIEW_MAX_HEX_BYTES = 1_024  # 1 KiB
 DEFAULT_PREVIEW_MAX_HEX_BYTES = 4_096  # 4 KiB
 MAX_PREVIEW_MAX_HEX_BYTES = 1_048_576  # 1 MiB
 _VALID_THEMES = frozenset({"dark", "light"})
+_VALID_PRESETS = frozenset({FormatPreset.PRESERVE.value, FormatPreset.CANONICAL.value})
 
 
 def get_app_data_dir() -> Path:
@@ -82,6 +88,8 @@ class AppSettings:
         Recently opened archive paths ordered from most to least recent.
     recent_overlays : list[str]
         Recently opened overlay directory paths ordered from most to least recent.
+    recent_config_files : list[str]
+        Recently opened `.ini`/`.inc`/`.str` config paths ordered most-recent first.
     last_open_dir : str
         Last directory used in the Open Archive dialog.
     last_extract_dir : str
@@ -96,6 +104,16 @@ class AppSettings:
         Last directory chosen when picking archives for `BigDiff` comparison.
     last_patch_output_dir : str
         Last output directory chosen when exporting a delta patch ``.big``.
+    last_config_open_dir : str
+        Last directory used when opening a standalone `.ini`/`.inc`/`.str` file.
+    last_config_save_dir : str
+        Last directory used when saving or copying a config file.
+    ini_format_preset : str
+        Active INI/INC format preset identifier (``"preserve"`` or ``"canonical"``).
+    ini_format_options : IniFormatOptionsSpec
+        Persisted INI/INC formatting options.
+    str_format_options : StrFormatOptionsSpec
+        Persisted `.str` localization formatting options.
     theme : str
         UI theme identifier (``"dark"`` or ``"light"``).
     window_geometry_b64 : str
@@ -115,6 +133,7 @@ class AppSettings:
 
     recent_files: list[str] = field(default_factory=list)
     recent_overlays: list[str] = field(default_factory=list)
+    recent_config_files: list[str] = field(default_factory=list)
     last_open_dir: str = ""
     last_extract_dir: str = ""
     last_pack_source_dir: str = ""
@@ -122,6 +141,15 @@ class AppSettings:
     last_overlay_dir: str = ""
     last_diff_dir: str = ""
     last_patch_output_dir: str = ""
+    last_config_open_dir: str = ""
+    last_config_save_dir: str = ""
+    ini_format_preset: str = FormatPreset.PRESERVE.value
+    ini_format_options: IniFormatOptionsSpec = field(
+        default_factory=IniFormatOptionsSpec,
+    )
+    str_format_options: StrFormatOptionsSpec = field(
+        default_factory=StrFormatOptionsSpec,
+    )
     theme: str = "dark"
     window_geometry_b64: str = ""
     window_state_b64: str = ""
@@ -188,6 +216,36 @@ class AppSettings:
         key = os.path.normcase(str(Path(dir_path)))
         self.recent_overlays = [
             p for p in self.recent_overlays if os.path.normcase(p) != key
+        ]
+
+    def add_recent_config_file(self, file_path: str | os.PathLike[str]) -> None:
+        """
+        Insert a config file path at the front of `recent_config_files`.
+
+        Deduplicates case-insensitively and caps at `MAX_RECENT_FILES`.
+
+        Parameters
+        ----------
+        file_path : str | os.PathLike[str]
+            Path to the `.ini`, `.inc`, or `.str` file that was opened.
+        """
+        normalized = str(Path(file_path))
+        key = os.path.normcase(normalized)
+        filtered = [p for p in self.recent_config_files if os.path.normcase(p) != key]
+        self.recent_config_files = [normalized, *filtered][:MAX_RECENT_FILES]
+
+    def remove_recent_config_file(self, file_path: str | os.PathLike[str]) -> None:
+        """
+        Remove a path from `recent_config_files` if present.
+
+        Parameters
+        ----------
+        file_path : str | os.PathLike[str]
+            Config file path to remove from the list.
+        """
+        key = os.path.normcase(str(Path(file_path)))
+        self.recent_config_files = [
+            p for p in self.recent_config_files if os.path.normcase(p) != key
         ]
 
 
@@ -295,10 +353,18 @@ class SettingsStore:
         theme = _coerce_str(payload, "theme", "dark")
         if theme not in _VALID_THEMES:
             theme = "dark"
+        ini_preset = _coerce_str(
+            payload,
+            "ini_format_preset",
+            FormatPreset.PRESERVE.value,
+        )
+        if ini_preset not in _VALID_PRESETS:
+            ini_preset = FormatPreset.PRESERVE.value
 
         return AppSettings(
             recent_files=_coerce_recent_paths(payload, "recent_files"),
             recent_overlays=_coerce_recent_paths(payload, "recent_overlays"),
+            recent_config_files=_coerce_recent_paths(payload, "recent_config_files"),
             last_open_dir=_coerce_str(payload, "last_open_dir", ""),
             last_extract_dir=_coerce_str(payload, "last_extract_dir", ""),
             last_pack_source_dir=_coerce_str(payload, "last_pack_source_dir", ""),
@@ -306,6 +372,15 @@ class SettingsStore:
             last_overlay_dir=_coerce_str(payload, "last_overlay_dir", ""),
             last_diff_dir=_coerce_str(payload, "last_diff_dir", ""),
             last_patch_output_dir=_coerce_str(payload, "last_patch_output_dir", ""),
+            last_config_open_dir=_coerce_str(payload, "last_config_open_dir", ""),
+            last_config_save_dir=_coerce_str(payload, "last_config_save_dir", ""),
+            ini_format_preset=ini_preset,
+            ini_format_options=IniFormatOptionsSpec.from_dict(
+                payload.get("ini_format_options"),
+            ),
+            str_format_options=StrFormatOptionsSpec.from_dict(
+                payload.get("str_format_options"),
+            ),
             theme=theme,
             window_geometry_b64=_coerce_str(payload, "window_geometry_b64", ""),
             window_state_b64=_coerce_str(payload, "window_state_b64", ""),

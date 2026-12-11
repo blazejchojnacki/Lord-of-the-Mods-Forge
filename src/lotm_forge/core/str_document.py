@@ -686,6 +686,7 @@ class StrDocumentSession:
 
 
 __all__ = [
+    "MAX_STR_FILE_SIZE",
     "StrDocumentSession",
     "StrEntrySnapshot",
     "StrFormatOptionsSpec",

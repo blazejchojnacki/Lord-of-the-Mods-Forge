@@ -1424,6 +1424,7 @@ class IniDocumentSession:
 
 
 __all__ = [
+    "MAX_INI_FILE_SIZE",
     "FormatPreset",
     "IniDiagnosticInfo",
     "IniDocumentSession",

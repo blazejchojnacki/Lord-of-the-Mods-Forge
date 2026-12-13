@@ -97,3 +97,48 @@ QPushButton#diffUnchangedToggle:checked {
     border: 1px solid #3574f0;
     color: #174399;
 }
+
+QFrame#stagedChangesBar {
+    background-color: #dff5e5;
+    border: 1px solid #2f9e44;
+    border-radius: 4px;
+}
+
+QFrame#stagedChangesBar QLabel {
+    background-color: transparent;
+    color: #14532d;
+    font-weight: 600;
+}
+
+QFrame#iniDiagnosticsBanner {
+    background-color: #fff4d6;
+    border: 1px solid #d6a236;
+    border-radius: 4px;
+    color: #704b00;
+}
+
+QFrame#iniDiagnosticsBanner QLabel {
+    background-color: transparent;
+    color: #704b00;
+}
+
+QFrame#editorToolbar {
+    background-color: #f3f4f6;
+    border: 1px solid #d0d4da;
+    border-radius: 4px;
+}
+
+QFrame#editorToolbar QLabel {
+    background-color: transparent;
+    color: #1f2328;
+}
+
+QFrame#editorToolbar QLabel#strDuplicateBadge,
+QLabel#strDuplicateBadge {
+    background-color: #fff2d6;
+    border: 1px solid #d9822b;
+    border-radius: 3px;
+    padding: 2px 6px;
+    color: #7a4500;
+    font-weight: 600;
+}

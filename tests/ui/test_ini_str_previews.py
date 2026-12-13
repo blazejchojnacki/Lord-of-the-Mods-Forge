@@ -392,8 +392,10 @@ def test_archive_tab_str_preview_open_in_editor_and_light_theme_propagation(
         viewer = archive_tab.active_preview_widget
         assert isinstance(viewer, StrPreviewWidget)
         assert viewer._highlighter.theme == "light"
-        viewer._open_editor_btn.click()
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            viewer._open_editor_btn.click()
         assert len(emitted) == 1
+        assert window.current_editor_tab is not None
 
         # Opening a DiffTab while in Light mode propagates "light" theme to both panes.
         base_sess = _FakePreviewSession(

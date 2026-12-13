@@ -68,7 +68,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "archives",
         nargs="*",
         type=Path,
-        help="Optional .big archive paths to open on startup.",
+        help=(
+            "Optional .big archive or .ini/.inc/.str config file paths to open "
+            "on startup."
+        ),
     )
     return parser
 

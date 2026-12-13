@@ -603,29 +603,33 @@ class MainWindow(QMainWindow):
         return None
 
     def _apply_theme(self, theme: str) -> None:
-        """Apply a light or dark theme live to the application and title bar."""
+        """Apply a light or dark theme live to the application, title bar, and tabs."""
         if self._theme_applier is not None:
             self._theme_applier(theme)
-            return
+        else:
+            from lotm_forge.app import (
+                apply_application_style,
+                apply_window_title_bar_theme,
+            )
 
-        from lotm_forge.app import (
-            apply_application_style,
-            apply_window_title_bar_theme,
-        )
+            app = QApplication.instance()
+            if isinstance(app, QApplication):
+                apply_application_style(app, theme)
+            apply_window_title_bar_theme(self, theme)
 
-        app = QApplication.instance()
-        if isinstance(app, QApplication):
-            apply_application_style(app, theme)
-        apply_window_title_bar_theme(self, theme)
+        for idx in range(self._tab_widget.count()):
+            widget = self._tab_widget.widget(idx)
+            if isinstance(widget, (ArchiveTab, DiffTab)):
+                widget.set_theme(theme)
 
     def _update_preview_limits(
         self,
         max_text_bytes: int,
         max_hex_bytes: int,
     ) -> None:
-        """Update built-in text and hex viewer memory caps on the active registry."""
+        """Update built-in text-limited and hex viewer memory caps on the registry."""
         for reg in self._preview_registry.registered_viewers():
-            if reg.viewer_id == "text":
+            if reg.uses_text_limit or reg.viewer_id == "text":
                 self._preview_registry.register(
                     replace(reg, max_bytes=max_text_bytes),
                 )
@@ -1078,6 +1082,7 @@ class MainWindow(QMainWindow):
             preview_registry=self._preview_registry,
             parent=self._tab_widget,
         )
+        tab.set_theme(self._settings.theme)
         tab.status_message.connect(self._on_tab_status_message)
         tab.selection_changed.connect(self._on_tab_selection_changed)
         tab.extract_requested.connect(self._on_tab_extract_requested)
@@ -1117,6 +1122,7 @@ class MainWindow(QMainWindow):
             preview_registry=self._preview_registry,
             parent=self._tab_widget,
         )
+        tab.set_theme(self._settings.theme)
         tab.status_message.connect(self._on_tab_status_message)
         tab.selection_changed.connect(self._on_tab_selection_changed)
         tab.extract_requested.connect(self._on_tab_extract_requested)
@@ -1202,6 +1208,7 @@ class MainWindow(QMainWindow):
             preview_registry=self._preview_registry,
             parent=self._tab_widget,
         )
+        tab.set_theme(self._settings.theme)
         tab.status_message.connect(self._on_tab_status_message)
         tab.export_patch_requested.connect(self._on_export_patch_action)
         tab.extract_version_requested.connect(self._on_diff_extract_version_requested)

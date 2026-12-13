@@ -16,6 +16,17 @@ from lotm_forge.core.settings import (
 
 from ..preview_registry import PreviewRegistration, PreviewRegistry
 from .hex_preview import HexPreviewWidget, format_hex_dump
+from .ini_preview import (
+    INI_PREVIEW_EXTENSIONS,
+    IniPreviewWidget,
+    prepare_ini_preview,
+)
+from .sage_highlighter import SageIniHighlighter
+from .str_preview import (
+    STR_PREVIEW_EXTENSIONS,
+    StrPreviewWidget,
+    prepare_str_preview,
+)
 from .text_preview import (
     DEFAULT_TEXT_EXTENSIONS,
     TextPreviewWidget,
@@ -29,19 +40,19 @@ def create_default_preview_registry(
     max_hex_bytes: int = DEFAULT_PREVIEW_MAX_HEX_BYTES,
 ) -> PreviewRegistry:
     """
-    Create the standard `PreviewRegistry` with text and binary hex viewers.
+    Create the standard `PreviewRegistry` with INI/INC, STR, text, and hex viewers.
 
     Parameters
     ----------
     max_text_bytes : int, default=DEFAULT_PREVIEW_MAX_TEXT_BYTES
-        Memory cap in bytes for text previews.
+        Memory cap in bytes for text, INI/INC, and STR previews.
     max_hex_bytes : int, default=DEFAULT_PREVIEW_MAX_HEX_BYTES
         Memory cap in bytes for fallback binary hex previews.
 
     Returns
     -------
     PreviewRegistry
-        Configured preview registry ready for `ArchiveTab`.
+        Configured preview registry ready for `ArchiveTab` and `DiffTab`.
     """
     hex_reg = PreviewRegistration(
         viewer_id="hex",
@@ -58,17 +69,50 @@ def create_default_preview_registry(
         max_bytes=max_text_bytes,
         factory=TextPreviewWidget,
         priority=0,
+        supports_text_diff=True,
+        uses_text_limit=True,
+    )
+    ini_reg = PreviewRegistration(
+        viewer_id="ini",
+        display_name="INI/INC Viewer",
+        extensions=INI_PREVIEW_EXTENSIONS,
+        max_bytes=max_text_bytes,
+        factory=IniPreviewWidget,
+        priority=10,
+        supports_text_diff=True,
+        uses_text_limit=True,
+        prepare_preview=prepare_ini_preview,
+    )
+    str_reg = PreviewRegistration(
+        viewer_id="str",
+        display_name="STR Localization Viewer",
+        extensions=STR_PREVIEW_EXTENSIONS,
+        max_bytes=max_text_bytes,
+        factory=StrPreviewWidget,
+        priority=10,
+        supports_text_diff=True,
+        uses_text_limit=True,
+        prepare_preview=prepare_str_preview,
     )
     registry = PreviewRegistry(fallback=hex_reg)
     registry.register(text_reg)
+    registry.register(ini_reg)
+    registry.register(str_reg)
     return registry
 
 
 __all__ = [
     "DEFAULT_TEXT_EXTENSIONS",
+    "INI_PREVIEW_EXTENSIONS",
+    "STR_PREVIEW_EXTENSIONS",
     "HexPreviewWidget",
+    "IniPreviewWidget",
+    "SageIniHighlighter",
+    "StrPreviewWidget",
     "TextPreviewWidget",
     "create_default_preview_registry",
     "decode_preview_text",
     "format_hex_dump",
+    "prepare_ini_preview",
+    "prepare_str_preview",
 ]

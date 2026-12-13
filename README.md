@@ -12,13 +12,18 @@ Desktop modding workbench for EA *The Battle for Middle-earth* games, built with
 
 `lotm-forge` is designed as a modern, safe desktop replacement for legacy BIG archive tools such as FinalBIG, while serving as a modular foundation for broader BFME modding workflows powered by the C++20 `lotm` library.
 
-### Current Scope (v0.2.0 — BIG Archive, Overlay & Diff Workbench)
+### Current Scope (v0.3.0 — BIG Archive, Overlay, Diff & INI/INC/STR Workbench)
 
 - **Archive Explorer:** Open and browse EA BIG4 (`.big`) archives in multi-tab workspaces through a sorted virtual directory tree with aggregated folder sizes, drag-and-drop support, Recent Files history, and live recursive substring/glob search.
+- **Structured INI / INC / STR Workbench (`lotm.ini`, `lotm.strings`, `lotm.pipeline`):**
+  - Open standalone `.ini`, `.inc`, and `.str` files (**File -> Open Config File...**, `Ctrl+Alt+O`, **File -> Open Recent Config**, drag-and-drop, or startup CLI arguments) or launch directly from any archive/overlay preview or tree context menu (**Open in Editor...**).
+  - **3-Pane INI / INC AST Editor (`IniEditorTab`):** Virtualized outline tree with recursive search, schema-filtered child block insertion and drag-and-drop reordering (`DelimiterGroup.can_nest()`, `MAX_INI_DEPTH`, cross-tab MIME UUID isolation), context-sensitive node inspector (`ConstructLevel`, `StatementNode`, `IncludeNode`, `DefineNode`, `CommentNode`, multiline `ScriptNode`), debounced dual-theme `SageIniHighlighter` live formatted preview, collapsible `IniDiagnostic` / `repair()` banner, and configurable **Preserve** / **Canonical** formatting (`FormatOptionsDialog`).
+  - **STR Localization Editor (`StrEditorTab`):** Virtualized table (`Category`, `Identifier`, `Text Preview`, `Comment`), category/search/**Duplicates Only** filters, multiline `\n` rendered preview, duplicate-key override warning badge, row CRUD/reordering, and `StrFormatOptions` formatting.
+  - **Staged Archive Editing & Patch Export:** Pressing `Ctrl+S` on an archive- or overlay-backed editor stages bytes into a per-workspace `StagedPatchStore` (surfacing `#stagedChangesBar` on `ArchiveTab` / `OverlayTab`) without mutating open `.big` files; export as a minimal **Delta Patch (.big)** or constant-memory **Full Rebuilt Archive (.big)** via `ExportStagedPatchDialog`, or save a standalone copy to disk (`Ctrl+Shift+S`). Explicit legacy `cp1252` -> UTF-8 fallback warnings, automatic no-op unstaging, per-tab `QUndoStack` synchronized via `QUndoGroup`, and ordered close confirmation with async save/export deferral protect user edits.
 - **SAGE Load-Order Overlays (`BigOverlay`):** Mount an entire game/mod directory in alphabetical SAGE load order (**File -> Open Overlay Folder...**, `Ctrl+Shift+O`, **File -> Open Recent Overlay**, or drag-and-drop a folder containing `.big` files onto the window) or assemble and drag-reorder a custom `.big` stack (**File -> Open Custom Overlay...**). Inspect winning **Source Archive** and **Overrides** columns, filter by **Overridden only** or source archive, reload load orders in-place, and jump straight to any winning source `.big` archive.
 - **Archive Comparison & Delta Patcher (`BigDiff`):** Compare any two `.big` archives (**Archive -> Compare Archives...**, `Ctrl+D`) with categorized **Added**, **Modified**, **Removed**, and **Unchanged** filter chips, inline **Side-by-Side** (with toggleable synchronized scrolling) and syntax-highlighted **Unified Diff** previews, per-version extraction, and guided **Export Delta Patch (.big)...** (`ExportPatchDialog` with payload summary, deletion notice, overwrite confirmation, and open-after-export option).
-- **Zero-Disk Preview:** Inspect text (`.ini`, `.inc`, `.str`, `.wnd`, etc.) and binary assets directly from archive and overlay streams with configurable, memory-bounded preview caps and an extension-based preview registry.
-- **Transactional Safe Extraction & Overwrite Preflight:** Extract single files, virtual subdirectories, or entire archives/overlays on background worker threads with asynchronous overwrite conflict detection (`OverwriteConflictDialog` highlighting file and directory collisions), transactional `safe_mode` staging and rollback on cancel/error (enabled by default in Preferences), multi-path `WritePathGuard` conflict protection, and `lotm` security guards (Zip-Slip, ADS, reserved Windows device names, symlink, and Zip-Bomb protection).
+- **Zero-Disk Pluggable Previews:** High-priority `IniPreviewWidget` and `StrPreviewWidget` (syntax-highlighted raw/formatted toggle, collapsible outline/table preview, diagnostic/duplicate badges, **Open in Editor...**) alongside `TextPreviewWidget` and `HexPreviewWidget`, reading bounded byte prefixes directly from archive and overlay streams with configurable memory caps.
+- **Transactional Safe Extraction & Overwrite Preflight:** Extract single files, virtual subdirectories, or entire archives/overlays on background worker threads with native `lotm.big` overwrite preflight (`OverwriteConflictDialog` highlighting file and directory collisions), transactional `safe_mode` staging and rollback on cancel/error (enabled by default in Preferences), multi-path `WritePathGuard` conflict protection, and `lotm` security guards (Zip-Slip, ADS, reserved Windows device names, symlink, and Zip-Bomb protection).
 - **Directory Packing:** Pack mod workspaces into SAGE-compliant `.big` archives with inline path validation, existing-archive overwrite confirmation, open-archive overwrite protection, deterministic ASCII index ordering, and automatic post-pack opening.
 - **Background Tasks & Preferences:** Monitor concurrent user operations from the compact status strip or the expandable **Background Tasks** dock (`View -> Background Tasks`) with per-job progress bars and cancellation, and configure live dark/light theming, preview memory caps, transactional safe extraction, and active-job exit confirmation via **Edit -> Preferences...** (`Ctrl+,`).
 
@@ -26,7 +31,6 @@ Desktop modding workbench for EA *The Battle for Middle-earth* games, built with
 
 See [ROADMAP.md](docs/ROADMAP.md) for the full versioned specification:
 
-- **v0.3.0 — Structured INI / INC / STR Workbench:** Selectable, collapsible, schema-validated draggable AST block editing, formatting, Undo/Redo/Revert, and zero-copy archive patching via `lotm.ini` and `lotm.pipeline`.
 - **v0.4.0 — Workspace Intelligence & Diagnostics:** Cross-file `#include`/`#define` exploration, construct and `.str` reference tracing, and SAGE diagnostics via `lotm.workspace`.
 - **v0.5.0 — SAGE Lua Workbench:** Standalone `.lua` and embedded `BeginScript ... EndScript` validation and formatting via upcoming `lotm.lua`.
 - **v0.6.0+ — Binary Asset Viewers:** Extension-registered previews for `.dds`/`.tga`, `.map`, and `.w3d` assets.
@@ -35,16 +39,23 @@ See [ROADMAP.md](docs/ROADMAP.md) for the full versioned specification:
 
 The application is structured into three decoupled layers:
 
-- `src/lotm_forge/core/`: Pure-Python domain layer (zero Qt imports) wrapping `lotm.big` (`BigArchiveSession`, `BigOverlaySession`, `BigDiffService`), unified OS/virtual path and extraction security helpers (`paths.py`), virtual tree construction, atomic multi-path write-conflict protection (`WritePathGuard`), typed error translation, and bounded atomic `%APPDATA%\lotm-forge` JSON settings.
-- `src/lotm_forge/workers/`: Qt concurrency boundary (`QThreadPool`) managing single- and multi-session lock-free `lotm` archive leases, deferred safe closing, `JobCategory` (`USER` vs. `BACKGROUND`) routing, cooperative cancellation, and throttled progress signals.
-- `src/lotm_forge/ui/`: Modular Qt Widgets shell separated into `models/` (virtualized 4/6-column archive tree, diff table, and filter/sort proxies), `views/` (`ArchiveTab`, `OverlayTab`, `DiffTab`, and pluggable preview registry), `dialogs/` (`PackDirectoryDialog`, `OverlayConfigDialog`, `CompareArchivesDialog`, `ExportPatchDialog`, `OverwriteConflictDialog`, `PreferencesDialog`), `widgets/` (`OutputLogDock`, `TasksDock`, `JobStatusStrip`, `WelcomeView`), and `controllers/` (`ArchiveController`, `OverlayController`, `DiffController`).
+- `src/lotm_forge/core/`: Pure-Python domain layer (zero Qt imports) wrapping `lotm.big` (`BigArchiveSession`, `BigOverlaySession`, `BigDiffService`), `lotm.ini` (`IniDocumentSession`, `IniSchemaValidator`), `lotm.strings` (`StrDocumentSession`), `lotm.pipeline` (`StagedPatchStore`, `export_staged_archive`), `format_options.py`, unified OS/virtual path helpers (`paths.py`), virtual tree construction, atomic multi-path write-conflict protection (`WritePathGuard`), typed error translation, and bounded atomic `%APPDATA%\lotm-forge` JSON settings.
+- `src/lotm_forge/workers/`: Qt concurrency boundary (`QThreadPool`) managing single- and multi-session lock-free `lotm` archive leases, deferred safe closing, off-thread preview preparation, immutable-bytes INI/STR open/format/save/export workers (`ini_jobs.py`), `JobCategory` (`USER` vs. `BACKGROUND`) routing, cooperative cancellation, and throttled progress signals.
+- `src/lotm_forge/ui/`: Modular Qt Widgets shell separated into `models/` (virtualized archive tree, diff table, INI AST tree, STR table, and filter/sort proxies), `commands/` (`NodePath`/row-addressed `QUndoCommand` subclasses), `views/` (`WorkspaceTabProtocol`, `ArchiveTab`, `OverlayTab`, `DiffTab`, `IniEditorTab`, `StrEditorTab`, and pluggable preview registry with `IniPreviewWidget`, `StrPreviewWidget`, `SageIniHighlighter`), `dialogs/` (`PackDirectoryDialog`, `OverlayConfigDialog`, `CompareArchivesDialog`, `ExportPatchDialog`, `ExportStagedPatchDialog`, `FormatOptionsDialog`, `OverwriteConflictDialog`, `PreferencesDialog`), `widgets/` (`OutputLogDock`, `TasksDock`, `JobStatusStrip`, `WelcomeView`), and `controllers/` (`ArchiveController`, `OverlayController`, `DiffController`, `EditorController`).
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 | :--- | :--- |
 | `Ctrl+O` | Open `.big` archive(s) |
+| `Ctrl+Alt+O` | Open `.ini`, `.inc`, or `.str` config file(s) |
 | `Ctrl+Shift+O` | Open directory as a SAGE `.big` overlay |
+| `Ctrl+S` | Save disk editor or stage archive/overlay edits |
+| `Ctrl+Shift+S` | Save copy of active editor document to disk |
+| `Ctrl+Z` | Undo active editor command |
+| `Ctrl+Y` / `Ctrl+Shift+Z` | Redo active editor command |
+| `Ctrl+Shift+R` | Revert active editor document to original bytes |
+| `Ctrl+Shift+F` | Format active INI/INC/STR document |
 | `Ctrl+D` | Compare two `.big` archives (`BigDiff`) |
 | `Ctrl+,` | Open Preferences dialog |
 | `Ctrl+E` | Extract selected file or virtual folder |
@@ -59,13 +70,13 @@ For end users on Windows 10 / 11 (x64) without a Python environment:
 
 1. Download `lotm-forge-<version>-win64.zip` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/releases).
 2. Extract the `.zip` archive to any writable folder.
-3. Launch `lotm-forge.exe` (or drop `.big` files / mod folders onto the window, or pass archive paths, `--overlay DIR`, and `--diff BASE TARGET` on the command line).
+3. Launch `lotm-forge.exe` (or drop `.big`, `.ini`, `.inc`, `.str` files or mod folders onto the window, or pass file paths, `--overlay DIR`, and `--diff BASE TARGET` on the command line).
 
 ## Requirements (From Source)
 
 - Windows 10 / 11 (x64)
 - Python 3.12+
-- `lord-of-the-mods == 0.7.0` (installed from PyPI; each `lotm-forge` release pins an exact tested `lotm` version)
+- `lord-of-the-mods == 0.8.0` (installed from PyPI; each `lotm-forge` release pins an exact tested `lotm` version)
 - `PySide6-Essentials >= 6.10.0`
 
 ## Development Installation
@@ -164,7 +175,7 @@ python packaging/build_nuitka.py --clean --zip
 
 ## Documentation & Changelog
 
-- [Roadmap](docs/ROADMAP.md) — planned v0.2.0+ feature tracks and architectural boundaries.
+- [Roadmap](docs/ROADMAP.md) — delivered milestones, upcoming v0.4.0+ feature tracks, and architectural boundaries.
 - [Changelog](docs/CHANGELOG.md) — release history.
 - [Security Policy](SECURITY.md) — vulnerability reporting and archive safety model.
 - [Third-Party Notices](THIRD_PARTY_NOTICES.md) — licenses for redistributed runtime components.

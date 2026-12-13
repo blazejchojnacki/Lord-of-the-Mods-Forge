@@ -29,7 +29,7 @@ Every upcoming milestone preserves the three-layer architecture established in v
 
 ---
 
-## v0.3.0 — Structured INI / INC / STR Workbench (In Progress)
+## v0.3.0 — Structured INI / INC / STR Workbench (Delivered)
 
 - **Powered by:** `lotm == 0.8.0` across `lotm.big` (`BigEntryNotFoundError`, `BigCancelledError`, `BigDiffModifiedEntry`, bounded `read_entry(..., max_bytes=...)`, native `BigOverlay.resolve_all()` / `find_overwrites()` / `extract_all(..., safe_mode=...)`), `lotm.ini` (`ConstructFile`, `ConstructLevel` with `property`/`delimiter`/`has_equals`/`args`/`expects_equals`/`expected_arity`/`source_line`/`source_end_line`, `Arity`, `ScriptNode`, `IncludeNode`, `DefineNode`, `StatementNode`, `CommentNode`, `DelimiterGroup.can_nest()`/`allowed_children()`, `IniFormatOptions`, `IniDiagnostic`, `ConstructFile.validate()`/`repair()`/`move_to()`, `parse_ini`, `format_ini`, `IniError` hierarchy), `lotm.strings` (`StrDocument`, `StrEntry`, `StrFormatOptions`, `parse_str`, `format_str`, `StrError` hierarchy), and `lotm.pipeline` (`ArchiveEditor` streaming `save()` and `save_patch()`).
 - **Core (`core/`):**

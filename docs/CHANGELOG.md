@@ -87,5 +87,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Known Limitations
 - Single-entry extraction (`ExtractEntryJob`) writes to a temporary file and commits atomically on completion. Multi-file directory/folder extraction (`ExtractArchiveJob`) stops cooperatively on cancellation and may leave partially extracted files on disk until `lotm` v0.7.0 introduces native C++ `safe_mode` rollback and overwrite detection.
 
+[0.3.0]: https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/releases/tag/v0.3.0
 [0.2.0]: https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/releases/tag/v0.2.0
 [0.1.0]: https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/releases/tag/v0.1.0

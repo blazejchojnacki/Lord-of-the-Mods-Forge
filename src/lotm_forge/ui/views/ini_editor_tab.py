@@ -9,6 +9,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+import contextlib
+
 from PySide6.QtCore import (
     QItemSelectionModel,
     QModelIndex,
@@ -505,11 +507,23 @@ class IniEditorTab(QWidget):
         tuple[IniDiagnosticInfo, ...]
             Diagnostics describing repairs performed by `lotm.ini`.
         """
-        before_bytes, _warn = self._session.serialize_bytes()
-        repairs = self._session.repair(unsafe=unsafe)
-        after_bytes, _warn_after = self._session.serialize_bytes()
-        self._session.reload_from_bytes(before_bytes, update_original=False)
-        self._model.reset_from_session(self._session)
+        before_bytes: bytes | None = None
+        try:
+            before_bytes, _warn = self._session.serialize_bytes()
+            repairs = self._session.repair(unsafe=unsafe)
+            after_bytes, _warn_after = self._session.serialize_bytes()
+            self._session.reload_from_bytes(before_bytes, update_original=False)
+            self._model.reset_from_session(self._session)
+        except ForgeError as exc:
+            if before_bytes is not None:
+                with contextlib.suppress(ForgeError):
+                    self._session.reload_from_bytes(
+                        before_bytes,
+                        update_original=False,
+                    )
+                    self._model.reset_from_session(self._session)
+            self.status_message.emit(f"Repair failed: {exc.user_message}")
+            return ()
         if after_bytes != before_bytes:
             self._undo_stack.push(
                 RepairDocumentCommand(self._model, before_bytes, after_bytes),

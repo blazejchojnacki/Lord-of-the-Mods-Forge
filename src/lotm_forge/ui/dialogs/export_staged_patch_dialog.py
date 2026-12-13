@@ -215,6 +215,7 @@ class ExportStagedPatchDialog(QDialog):
             "Export Staged Patch (.big)",
             initial,
             "EA BIG4 Archives (*.big);;All Files (*)",
+            options=QFileDialog.Option.DontConfirmOverwrite,
         )
         if chosen:
             self._output_edit.setText(chosen)

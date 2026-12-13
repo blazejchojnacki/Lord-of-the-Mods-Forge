@@ -123,6 +123,7 @@ class StrEditorTab(QWidget):
         self._theme = "light" if theme == "light" else "dark"
         self._detached = False
         self._reverted_to_original = False
+        self._reverting = False
         self._revision = 0
         self._selected_row = -1
         self._updating_combos = False
@@ -338,12 +339,16 @@ class StrEditorTab(QWidget):
     def revert_to_original(self) -> None:
         """Reload `session.original_bytes`, clear undo history, and mark clean."""
         self.cancel_pending_work()
-        self._session.reload_from_bytes(
-            self._session.original_bytes,
-            update_original=False,
-        )
-        self._model.reset_from_session(self._session)
-        self._undo_stack.clear()
+        self._reverting = True
+        try:
+            self._session.reload_from_bytes(
+                self._session.original_bytes,
+                update_original=False,
+            )
+            self._model.reset_from_session(self._session)
+            self._undo_stack.clear()
+        finally:
+            self._reverting = False
         self._reverted_to_original = True
         self._revision += 1
         self._selected_row = -1
@@ -699,6 +704,8 @@ class StrEditorTab(QWidget):
     @Slot(int)
     def _on_undo_index_changed(self, _index: int) -> None:
         """Increment edit revision and refresh banners/inspector on undo changes."""
+        if self._reverting:
+            return
         self._revision += 1
         if self._undo_stack.count() > 0:
             self._reverted_to_original = False

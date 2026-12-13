@@ -270,6 +270,7 @@ def test_run_app_launches_window_opens_archives_and_cleans_up(
     monkeypatch.setenv("APPDATA", str(tmp_path))
     events: list[str] = []
     opened_paths: list[Path] = []
+    opened_configs: list[Path] = []
     opened_overlays: list[Path] = []
     opened_diffs: list[tuple[Path, Path]] = []
     applied_themes: list[str] = []
@@ -309,6 +310,9 @@ def test_run_app_launches_window_opens_archives_and_cleans_up(
 
         def open_archive(self, path: Path) -> None:
             opened_paths.append(path)
+
+        def open_config_file(self, path: Path) -> None:
+            opened_configs.append(path)
 
         def deleteLater(self) -> None:
             events.append("deleteLater")
@@ -355,7 +359,13 @@ def test_run_app_launches_window_opens_archives_and_cleans_up(
     store = SettingsStore(tmp_path / "custom_settings.json")
     store.save(AppSettings(theme="light"))
 
-    archives = [tmp_path / "a.big", tmp_path / "b.big"]
+    archives = [
+        tmp_path / "a.big",
+        tmp_path / "weapon.ini",
+        tmp_path / "common.inc",
+        tmp_path / "lotr.str",
+        tmp_path / "b.big",
+    ]
     overlays = [tmp_path / "game_dir"]
     diffs = [(tmp_path / "base.big", tmp_path / "target.big")]
     code = run_app(
@@ -368,7 +378,12 @@ def test_run_app_launches_window_opens_archives_and_cleans_up(
     assert code == 7
     assert applied_themes == ["light"]
     assert title_bar_themes == ["light"]
-    assert opened_paths == archives
+    assert opened_paths == [tmp_path / "a.big", tmp_path / "b.big"]
+    assert opened_configs == [
+        tmp_path / "weapon.ini",
+        tmp_path / "common.inc",
+        tmp_path / "lotr.str",
+    ]
     assert opened_overlays == overlays
     assert opened_diffs == diffs
     assert events == [

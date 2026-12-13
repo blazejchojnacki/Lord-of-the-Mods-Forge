@@ -1296,7 +1296,7 @@ def test_main_window_recent_overlays_menu_and_folder_drag_drop(
         # Empty directory drop is ignored; folder with .big files is accepted.
         empty_mime = QMimeData()
         empty_mime.setUrls([QUrl.fromLocalFile(str(empty_dir))])
-        assert _extract_drop_targets(empty_mime) == ([], [])
+        assert _extract_drop_targets(empty_mime) == ([], [], [])
         empty_drag = QDragEnterEvent(
             QPointF(5.0, 5.0),
             Qt.DropAction.CopyAction,
@@ -1309,7 +1309,7 @@ def test_main_window_recent_overlays_menu_and_folder_drag_drop(
 
         dir_mime = QMimeData()
         dir_mime.setUrls([QUrl.fromLocalFile(str(overlay_dir))])
-        assert _extract_drop_targets(dir_mime) == ([], [overlay_dir])
+        assert _extract_drop_targets(dir_mime) == ([], [overlay_dir], [])
         dir_drag = QDragEnterEvent(
             QPointF(5.0, 5.0),
             Qt.DropAction.CopyAction,

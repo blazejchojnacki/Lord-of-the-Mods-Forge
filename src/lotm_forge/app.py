@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from lotm_forge import APP_NAME, APP_SHORT_NAME, __version__
 from lotm_forge.core.settings import SettingsStore
+from lotm_forge.ui.controllers.editor_controller import EDITABLE_CONFIG_EXTENSIONS
 from lotm_forge.ui.main_window import MainWindow
 
 logger = logging.getLogger("lotm_forge.app")
@@ -216,9 +217,12 @@ def _open_initial_workspaces(
     overlays: Sequence[Path],
     diffs: Sequence[tuple[Path, Path]],
 ) -> None:
-    """Open startup archives, overlay directories, and archive comparisons."""
+    """Open startup archives, config files, overlay directories, and comparisons."""
     for path in archives:
-        window.open_archive(path)
+        if path.suffix.lower() in EDITABLE_CONFIG_EXTENSIONS:
+            window.open_config_file(path)
+        else:
+            window.open_archive(path)
     for folder in overlays:
         window.overlay_controller.open_overlay_directory(folder)
     for base_path, target_path in diffs:

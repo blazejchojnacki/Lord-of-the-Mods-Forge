@@ -22,6 +22,7 @@ from PySide6.QtGui import (
     QSyntaxHighlighter,
     QTextCharFormat,
     QTextDocument,
+    QUndoStack,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -340,6 +341,15 @@ class DiffTab(QWidget):
             f"Unchanged: {self._summary.unchanged_count:,}",
         )
         return "\n".join(lines)
+
+    @property
+    def is_dirty(self) -> bool:
+        """Read-only comparison tabs never hold unsaved edits."""
+        return False
+
+    def undo_stack(self) -> QUndoStack | None:
+        """Comparison tabs have no undo stack."""
+        return None
 
     @property
     def table_model(self) -> DiffTableModel:

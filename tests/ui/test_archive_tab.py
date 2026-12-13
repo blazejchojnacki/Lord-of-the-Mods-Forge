@@ -32,7 +32,7 @@ from lotm_forge.ui.models.archive_tree_model import ArchiveColumn
 from lotm_forge.ui.views.archive_tab import ArchiveTab
 from lotm_forge.ui.views.previews import (
     HexPreviewWidget,
-    TextPreviewWidget,
+    IniPreviewWidget,
     create_default_preview_registry,
 )
 from lotm_forge.workers.archive_jobs import ReadPreviewResult
@@ -165,16 +165,16 @@ def test_archive_tab_initial_state_and_preview_switching(qtbot: QtBot) -> None:
         _select_index(tab, solo_idx)
         assert "1 file —" in tab.placeholder_text
 
-        # Select a text file (.ini) -> TextPreviewWidget loads asynchronously.
+        # Select an INI file -> IniPreviewWidget loads asynchronously.
         weapon_idx = _find_proxy_index(tab, "weapon.ini")
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
             _select_index(tab, weapon_idx)
 
         viewer = tab.active_preview_widget
-        assert isinstance(viewer, TextPreviewWidget)
+        assert isinstance(viewer, IniPreviewWidget)
         assert "Damage = 50" in viewer.preview_text
 
-        # Selecting a second .ini reuses the cached TextPreviewWidget instance.
+        # Selecting a second .ini reuses the cached IniPreviewWidget instance.
         armor_idx = _find_proxy_index(tab, "armor.ini")
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
             _select_index(tab, armor_idx)

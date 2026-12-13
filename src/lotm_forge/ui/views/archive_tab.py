@@ -78,6 +78,9 @@ class ArchiveTab(QWidget):
         Emitted with a `TreeNode` when the user triggers Extract Selected.
     extract_all_requested : Signal()
         Emitted when the user triggers Extract All from the context menu.
+    open_in_editor_requested : Signal(object)
+        Emitted with an `ArchiveEntryInfo` when the user clicks 'Open in Editor...'
+        inside a structured preview viewer.
     status_message : Signal(str)
         Emitted with short informational status messages for the status bar.
     """
@@ -85,6 +88,7 @@ class ArchiveTab(QWidget):
     selection_changed = Signal(object)
     extract_requested = Signal(object)
     extract_all_requested = Signal()
+    open_in_editor_requested = Signal(object)
     status_message = Signal(str)
 
     def __init__(
@@ -111,6 +115,7 @@ class ArchiveTab(QWidget):
         self._active_preview_job_id: str | None = None
         self._active_preview_registration: PreviewRegistration | None = None
         self._viewers: dict[str, BasePreviewWidget] = {}
+        self._theme: str = "dark"
 
         self._tree_model = ArchiveTreeModel(
             tree_root,
@@ -386,6 +391,19 @@ class ArchiveTab(QWidget):
         self._message_label.setText(text)
         self._preview_stack.setCurrentWidget(self._message_label)
 
+    def set_theme(self, theme: str) -> None:
+        """
+        Update cached preview viewers to match the active application theme.
+
+        Parameters
+        ----------
+        theme : str
+            Active theme identifier (``"dark"`` or ``"light"``).
+        """
+        self._theme = theme
+        for viewer in self._viewers.values():
+            viewer.set_theme(theme)
+
     def _get_or_create_viewer(
         self,
         registration: PreviewRegistration,
@@ -394,6 +412,10 @@ class ArchiveTab(QWidget):
         viewer = self._viewers.get(registration.viewer_id)
         if viewer is None:
             viewer = registration.factory(self._preview_stack)
+            viewer.set_theme(self._theme)
+            viewer.open_in_editor_requested.connect(
+                self.open_in_editor_requested.emit,
+            )
             self._viewers[registration.viewer_id] = viewer
             self._preview_stack.addWidget(viewer)
         return viewer
@@ -483,6 +505,8 @@ class ArchiveTab(QWidget):
             self._session,
             entry.name,
             registration.max_bytes,
+            entry=entry,
+            prepare_fn=registration.prepare_preview,
         )
         queued = Qt.ConnectionType.QueuedConnection
         job.signals.succeeded.connect(self._on_preview_succeeded, queued)
@@ -519,7 +543,11 @@ class ArchiveTab(QWidget):
             return
 
         viewer = self._get_or_create_viewer(registration)
-        viewer.display_payload(self._current_node.entry, result.payload)
+        viewer.display_prepared(
+            self._current_node.entry,
+            result.payload,
+            result.prepared,
+        )
         self._preview_stack.setCurrentWidget(viewer)
 
     @Slot(str, object)

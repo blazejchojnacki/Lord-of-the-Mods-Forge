@@ -10,7 +10,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 from PySide6.QtGui import QFontDatabase
-from PySide6.QtWidgets import QLabel, QPlainTextEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QLabel,
+    QPlainTextEdit,
+    QScrollBar,
+    QVBoxLayout,
+    QWidget,
+)
 
 from lotm_forge.core.session import ArchiveEntryInfo, PreviewPayload
 from lotm_forge.ui.models.archive_tree_model import format_byte_size
@@ -157,6 +163,10 @@ class TextPreviewWidget(BasePreviewWidget):
             self._banner_label.setVisible(False)
 
         self._editor.setPlainText(text)
+
+    def vertical_scroll_bar(self) -> QScrollBar | None:
+        """Return the text editor's vertical scrollbar for diff sync scrolling."""
+        return self._editor.verticalScrollBar()
 
     def clear_preview(self) -> None:
         """Clear displayed text, header, and truncation notice."""

@@ -190,8 +190,22 @@ def test_ini_editor_tab_protocol_inspectors_context_menu_and_undo(
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
             tab.request_format_document(IniFormatOptionsSpec.canonical())
 
-        # apply_repair returns diagnostics tuple without crashing.
+        # apply_repair returns diagnostics tuple and catches ForgeError safely.
         tab.apply_repair(unsafe=False)
+        from lotm_forge.core.errors import ForgeError
+
+        repair_statuses: list[str] = []
+        tab.status_message.connect(repair_statuses.append)
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                tab.session,
+                "repair",
+                lambda *, unsafe=False: (_ for _ in ()).throw(
+                    ForgeError("repair failure"),
+                ),
+            )
+            assert tab.apply_repair(unsafe=False) == ()
+        assert any("Repair failed" in m for m in repair_statuses)
 
         # apply_saved_session rejects stale revision and accepts current revision.
         fresh = IniDocumentSession.from_bytes("hero.ini", b"Object Fresh\nEnd\n")
@@ -210,8 +224,13 @@ def test_ini_editor_tab_protocol_inspectors_context_menu_and_undo(
         assert "Object Staged" in tab.session.render()
 
         # Revert to original restores original bytes and marks clean.
+        tab.select_path((0,))
+        assert tab.selected_path == (0,)
+        rev_before_revert = tab.revision
         tab.revert_to_original()
         assert tab.is_dirty is False
+        assert tab.revision == rev_before_revert + 1
+        assert tab.selected_path is None
 
         # Detach banner updates visibility and state.
         tab.detach_to_save_copy_mode("Parent archive closed.")
@@ -237,8 +256,6 @@ def test_ini_editor_tab_protocol_inspectors_context_menu_and_undo(
         tab._on_preview_format_cancelled("p-cancel", "cancelled")
 
         # Guarded JobManager.submit ForgeError in preview & explicit format.
-        from lotm_forge.core.errors import ForgeError
-
         with monkeypatch.context() as mp:
             mp.setattr(
                 manager,
@@ -420,8 +437,13 @@ def test_str_editor_tab_crud_filters_duplicates_format_and_lifecycle(
         )
         assert tab.session.entries[0].identifier == "Staged"
 
+        tab.select_source_row(0)
+        assert tab.selected_row == 0
+        rev_before_revert = tab.revision
         tab.revert_to_original()
         assert tab.is_dirty is False
+        assert tab.revision == rev_before_revert + 1
+        assert tab.selected_row == -1
         tab.detach_to_save_copy_mode("Archive closed.")
         assert tab.is_detached is True
         assert tab._detached_label.isHidden() is False

@@ -93,14 +93,17 @@ def test_export_staged_patch_dialog_validation_unstage_and_modes(
     assert unstaged == [r"data\lotr.str"]
     assert len(dialog.staged_entries) == 1
 
-    # Browse dialog fills output line edit (and appends .big if missing).
+    # Browse dialog forwards DontConfirmOverwrite and fills output line edit.
     chosen_no_ext = tmp_path / "my_patch"
-    monkeypatch.setattr(
-        QFileDialog,
-        "getSaveFileName",
-        staticmethod(lambda *_args, **_kw: (str(chosen_no_ext), "")),
-    )
+    captured_options: list[object] = []
+
+    def fake_save_dialog(*_args: object, **kwargs: object) -> tuple[str, str]:
+        captured_options.append(kwargs.get("options"))
+        return str(chosen_no_ext), ""
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(fake_save_dialog))
     dialog._on_browse_output()
+    assert captured_options == [QFileDialog.Option.DontConfirmOverwrite]
     assert dialog._output_edit.text() == str(chosen_no_ext)
     assert dialog._ok_btn.isEnabled() is True
 

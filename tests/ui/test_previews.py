@@ -23,6 +23,8 @@ from lotm_forge.ui.views.preview_registry import (
 from lotm_forge.ui.views.previews import (
     DEFAULT_TEXT_EXTENSIONS,
     HexPreviewWidget,
+    IniPreviewWidget,
+    StrPreviewWidget,
     TextPreviewWidget,
     create_default_preview_registry,
     decode_preview_text,
@@ -149,11 +151,25 @@ def test_preview_registry_priority_replace_unregister_and_fallback() -> None:
 
 def test_default_preview_registry_wiring(qtbot: QtBot) -> None:
     registry = create_default_preview_registry(max_text_bytes=4096, max_hex_bytes=512)
-    text_reg = registry.resolve(".ini")
+    text_reg = registry.resolve(".txt")
+    ini_reg = registry.resolve(".ini")
+    inc_reg = registry.resolve(".inc")
+    str_reg = registry.resolve(".str")
     hex_reg = registry.resolve(".w3d")
 
     assert text_reg.viewer_id == "text"
     assert text_reg.max_bytes == 4096
+    assert text_reg.supports_text_diff is True
+    assert text_reg.uses_text_limit is True
+    assert ini_reg.viewer_id == "ini"
+    assert inc_reg.viewer_id == "ini"
+    assert ini_reg.priority == 10
+    assert ini_reg.supports_text_diff is True
+    assert ini_reg.uses_text_limit is True
+    assert str_reg.viewer_id == "str"
+    assert str_reg.priority == 10
+    assert str_reg.supports_text_diff is True
+    assert str_reg.uses_text_limit is True
     assert ".str" in DEFAULT_TEXT_EXTENSIONS
     assert hex_reg.viewer_id == "hex"
     assert hex_reg.max_bytes == 512
@@ -161,8 +177,12 @@ def test_default_preview_registry_wiring(qtbot: QtBot) -> None:
     parent = QWidget()
     qtbot.addWidget(parent)
     text_widget = text_reg.factory(parent)
+    ini_widget = ini_reg.factory(parent)
+    str_widget = str_reg.factory(parent)
     hex_widget = hex_reg.factory(parent)
     assert isinstance(text_widget, TextPreviewWidget)
+    assert isinstance(ini_widget, IniPreviewWidget)
+    assert isinstance(str_widget, StrPreviewWidget)
     assert isinstance(hex_widget, HexPreviewWidget)
 
 

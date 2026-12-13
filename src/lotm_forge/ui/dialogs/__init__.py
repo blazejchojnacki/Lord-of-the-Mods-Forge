@@ -19,6 +19,11 @@ from .export_patch_dialog import (
     ExportPatchRequest,
     validate_patch_output_path,
 )
+from .export_staged_patch_dialog import (
+    ExportStagedPatchDialog,
+    ExportStagedPatchRequest,
+)
+from .format_options_dialog import FormatOptionsDialog, FormatOptionsResult
 from .overlay_dialog import (
     OverlayConfigDialog,
     OverlayRequest,
@@ -37,6 +42,10 @@ __all__ = [
     "CompareRequest",
     "ExportPatchDialog",
     "ExportPatchRequest",
+    "ExportStagedPatchDialog",
+    "ExportStagedPatchRequest",
+    "FormatOptionsDialog",
+    "FormatOptionsResult",
     "OverlayConfigDialog",
     "OverlayRequest",
     "OverwriteConflictDialog",

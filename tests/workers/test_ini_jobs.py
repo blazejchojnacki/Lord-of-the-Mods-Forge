@@ -396,6 +396,7 @@ def test_format_ini_and_str_jobs_revision_encoding_and_errors(
             revision=9,
             encoding="cp1252",
             line_ending="\n",
+            category=JobCategory.USER,
         )
         assert str_job.revision == 9
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
@@ -406,6 +407,35 @@ def test_format_ini_and_str_jobs_revision_encoding_and_errors(
         assert str_res.encoding_warning is not None
         assert b"\r\n" not in str_res.formatted_bytes
         assert isinstance(str_res.session, StrDocumentSession)
+
+        # BACKGROUND preview category skips building a fresh session.
+        bg_ini_job = FormatIniJob(
+            "unit.ini",
+            b"Object BgUnit\nEnd\n",
+            IniFormatOptionsSpec.canonical(),
+            revision=10,
+            category=JobCategory.BACKGROUND,
+        )
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            manager.submit(bg_ini_job)
+        bg_ini_res = results[-1]
+        assert isinstance(bg_ini_res, FormatIniResult)
+        assert bg_ini_res.revision == 10
+        assert bg_ini_res.session is None
+
+        bg_str_job = FormatStrJob(
+            "lotr.str",
+            b'MISC:Bg\n"Bg"\nEND\n',
+            StrFormatOptionsSpec.canonical(),
+            revision=11,
+            category=JobCategory.BACKGROUND,
+        )
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            manager.submit(bg_str_job)
+        bg_str_res = results[-1]
+        assert isinstance(bg_str_res, FormatStrResult)
+        assert bg_str_res.revision == 11
+        assert bg_str_res.session is None
 
         # Invalid encodings translate into typed validation errors.
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
@@ -674,7 +704,7 @@ def test_open_staged_disk_oversized_and_forge_error_passthrough(
         st_mode = stat.S_IFREG | 0o644
         st_size = max(MAX_INI_FILE_SIZE, MAX_STR_FILE_SIZE) + 1
 
-    monkeypatch.setattr(Path, "stat", lambda self, **_kw: _HugeStat())
+    monkeypatch.setattr(os, "fstat", lambda _fd: _HugeStat())
 
     manager = JobManager(max_threads=1)
     errors: list[ForgeError] = []
@@ -800,7 +830,7 @@ def test_ini_jobs_execute_synchronously_for_full_branch_coverage(
             staged_bytes=staged_str,
         ).execute()
 
-    # FormatIniJob & FormatStrJob sync branches.
+    # FormatIniJob & FormatStrJob sync branches (BACKGROUND vs USER).
     fmt_ini = FormatIniJob(
         "hero.ini",
         "Object Hero\r\n    Name = \u2605\r\nEnd\r\n".encode("utf-8"),
@@ -811,6 +841,17 @@ def test_ini_jobs_execute_synchronously_for_full_branch_coverage(
     ).execute()
     assert fmt_ini.revision == 3
     assert fmt_ini.encoding_warning is not None
+    assert fmt_ini.session is None
+    fmt_ini_user = FormatIniJob(
+        "hero.ini",
+        ini_bytes,
+        IniFormatOptionsSpec.canonical(),
+        revision=5,
+        original_bytes=b"Object Orig\r\nEnd\r\n",
+        category=JobCategory.USER,
+    ).execute()
+    assert isinstance(fmt_ini_user.session, IniDocumentSession)
+    assert fmt_ini_user.session.original_bytes == b"Object Orig\r\nEnd\r\n"
     with pytest.raises(IniValidationError):
         FormatIniJob(
             "hero.ini",
@@ -830,6 +871,17 @@ def test_ini_jobs_execute_synchronously_for_full_branch_coverage(
     ).execute()
     assert fmt_str.revision == 4
     assert fmt_str.encoding_warning is not None
+    assert fmt_str.session is None
+    fmt_str_user = FormatStrJob(
+        "lotr.str",
+        str_bytes,
+        StrFormatOptionsSpec.canonical(),
+        revision=6,
+        original_bytes=b'MISC:Orig\r\n"Orig"\r\nEND\r\n',
+        category=JobCategory.USER,
+    ).execute()
+    assert isinstance(fmt_str_user.session, StrDocumentSession)
+    assert fmt_str_user.session.original_bytes == b'MISC:Orig\r\n"Orig"\r\nEND\r\n'
     with pytest.raises(StrValidationError):
         FormatStrJob(
             "lotr.str",
@@ -871,7 +923,7 @@ def test_ini_jobs_execute_synchronously_for_full_branch_coverage(
         st_size = max(MAX_INI_FILE_SIZE, MAX_STR_FILE_SIZE) + 1
 
     with monkeypatch.context() as mp:
-        mp.setattr(Path, "stat", lambda self, **_kw: _HugeStat())
+        mp.setattr(os, "fstat", lambda _fd: _HugeStat())
         with pytest.raises(IniSecurityForgeError):
             OpenIniDocumentJob(ini_file, staged_bytes=staged_ini).execute()
         with pytest.raises(StrSecurityForgeError):

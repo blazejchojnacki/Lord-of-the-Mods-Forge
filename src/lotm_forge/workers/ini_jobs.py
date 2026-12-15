@@ -42,7 +42,11 @@ from lotm_forge.core.ini_document import (
     IniDocumentSession,
 )
 from lotm_forge.core.overlay import BigOverlaySession
-from lotm_forge.core.paths import normalize_virtual_path, resolve_path
+from lotm_forge.core.paths import (
+    normalize_virtual_path,
+    read_bounded_disk_bytes,
+    resolve_path,
+)
 from lotm_forge.core.pipeline import StagedEntry, export_staged_archive
 from lotm_forge.core.session import (
     ArchiveSessionProtocol,
@@ -132,15 +136,16 @@ class FormatIniResult:
         Encoded bytes with document line endings ready for snapshot reload.
     encoding_warning : str | None
         Explicit warning if encoding fell back from legacy codec to UTF-8.
-    session : IniDocumentSession
-        Freshly parsed session constructed off the UI thread.
+    session : IniDocumentSession | None, default=None
+        Freshly parsed session constructed off the UI thread for explicit
+        formatting (`JobCategory.USER`), or ``None`` for background previews.
     """
 
     revision: int
     formatted_text: str
     formatted_bytes: bytes
     encoding_warning: str | None
-    session: IniDocumentSession
+    session: IniDocumentSession | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,15 +163,16 @@ class FormatStrResult:
         Encoded bytes with document line endings ready for snapshot reload.
     encoding_warning : str | None
         Explicit warning if encoding fell back from legacy codec to UTF-8.
-    session : StrDocumentSession
-        Freshly parsed localization session constructed off the UI thread.
+    session : StrDocumentSession | None, default=None
+        Freshly parsed localization session constructed off the UI thread for
+        explicit formatting (`JobCategory.USER`), or ``None`` for previews.
     """
 
     revision: int
     formatted_text: str
     formatted_bytes: bytes
     encoding_warning: str | None
-    session: StrDocumentSession
+    session: StrDocumentSession | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,28 +251,20 @@ def _read_bounded_disk_bytes(
     security_error_cls: type[ForgeError],
     io_error_cls: type[ForgeError],
 ) -> bytes:
-    """Read `file_path` after verifying regular file status and pre-read byte limit."""
-    if not file_path.is_file():
-        raise io_error_cls(
-            f"{kind_label} file not found: '{file_path}'.",
-            str(file_path),
-        )
-    file_size = file_path.stat().st_size
-    if file_size > max_bytes:
-        raise security_error_cls(
-            f"File '{file_path.name}' ({file_size:,} bytes) exceeds maximum allowed "
-            f"{kind_label} size ({max_bytes:,} bytes).",
-            str(file_path),
-        )
-    with file_path.open("rb") as handle:
-        data = handle.read(max_bytes + 1)
-    if len(data) > max_bytes:
-        raise security_error_cls(
-            f"File '{file_path.name}' exceeds maximum allowed "
-            f"{kind_label} size ({max_bytes:,} bytes).",
-            str(file_path),
-        )
-    return data
+    """Read `file_path` once using single-FD `os.fstat` size validation."""
+    translate_fn = (
+        raise_translated_str_error
+        if kind_label == "STR"
+        else raise_translated_ini_error
+    )
+    return read_bounded_disk_bytes(
+        file_path,
+        max_bytes,
+        kind_label=kind_label,
+        security_error_cls=security_error_cls,
+        io_error_cls=io_error_cls,
+        translate_os_error=translate_fn,
+    )
 
 
 def _infer_doc_kind(file_path: Path, doc_kind: DocumentKind | None) -> DocumentKind:
@@ -391,16 +389,13 @@ class OpenIniDocumentJob(BaseJob):
                     security_error_cls=IniSecurityForgeError,
                 )
             elif baseline is None and self._file_path is not None:
-                try:
-                    baseline = _read_bounded_disk_bytes(
-                        self._file_path,
-                        MAX_INI_FILE_SIZE,
-                        kind_label="INI/INC",
-                        security_error_cls=IniSecurityForgeError,
-                        io_error_cls=IniIOError,
-                    )
-                except OSError as exc:
-                    raise_translated_ini_error(exc, f"read '{self._file_path.name}'")
+                baseline = _read_bounded_disk_bytes(
+                    self._file_path,
+                    MAX_INI_FILE_SIZE,
+                    kind_label="INI/INC",
+                    security_error_cls=IniSecurityForgeError,
+                    io_error_cls=IniIOError,
+                )
             if baseline is None:
                 baseline = self._staged_bytes
             self.cancel_token.raise_if_cancelled(f"Cancelled {self.description}.")
@@ -524,16 +519,13 @@ class OpenStrDocumentJob(BaseJob):
                     security_error_cls=StrSecurityForgeError,
                 )
             elif baseline is None and self._file_path is not None:
-                try:
-                    baseline = _read_bounded_disk_bytes(
-                        self._file_path,
-                        MAX_STR_FILE_SIZE,
-                        kind_label="STR",
-                        security_error_cls=StrSecurityForgeError,
-                        io_error_cls=StrIOError,
-                    )
-                except OSError as exc:
-                    raise_translated_str_error(exc, f"read '{self._file_path.name}'")
+                baseline = _read_bounded_disk_bytes(
+                    self._file_path,
+                    MAX_STR_FILE_SIZE,
+                    kind_label="STR",
+                    security_error_cls=StrSecurityForgeError,
+                    io_error_cls=StrIOError,
+                )
             if baseline is None:
                 baseline = self._staged_bytes
             self.cancel_token.raise_if_cancelled(f"Cancelled {self.description}.")
@@ -661,13 +653,15 @@ class FormatIniJob(BaseJob):
                 str(exc),
             ) from exc
 
-        self.cancel_token.raise_if_cancelled(f"Cancelled {self.description}.")
-        fresh_session = IniDocumentSession.from_bytes(
-            self._name,
-            formatted_bytes,
-            original_bytes=parsed.original_bytes,
-            strict=False,
-        )
+        fresh_session: IniDocumentSession | None = None
+        if self.category == JobCategory.USER:
+            self.cancel_token.raise_if_cancelled(f"Cancelled {self.description}.")
+            fresh_session = IniDocumentSession.from_bytes(
+                self._name,
+                formatted_bytes,
+                original_bytes=parsed.original_bytes,
+                strict=False,
+            )
         return FormatIniResult(
             revision=self._revision,
             formatted_text=formatted_text,
@@ -760,13 +754,15 @@ class FormatStrJob(BaseJob):
                 str(exc),
             ) from exc
 
-        self.cancel_token.raise_if_cancelled(f"Cancelled {self.description}.")
-        fresh_session = StrDocumentSession.from_bytes(
-            self._name,
-            formatted_bytes,
-            original_bytes=parsed.original_bytes,
-            strict=False,
-        )
+        fresh_session: StrDocumentSession | None = None
+        if self.category == JobCategory.USER:
+            self.cancel_token.raise_if_cancelled(f"Cancelled {self.description}.")
+            fresh_session = StrDocumentSession.from_bytes(
+                self._name,
+                formatted_bytes,
+                original_bytes=parsed.original_bytes,
+                strict=False,
+            )
         return FormatStrResult(
             revision=self._revision,
             formatted_text=formatted_text,

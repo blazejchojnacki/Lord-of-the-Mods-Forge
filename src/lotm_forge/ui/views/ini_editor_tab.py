@@ -9,8 +9,6 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
-import contextlib
-
 from PySide6.QtCore import (
     QItemSelectionModel,
     QModelIndex,
@@ -323,6 +321,19 @@ class IniEditorTab(QWidget):
         self._active_format_handle = None
         self._pending_format_before_bytes = None
 
+    def release_resources(self) -> None:
+        """Cancel pending work and release native AST nodes before destruction."""
+        self.cancel_pending_work()
+        self._reverting = True
+        was_blocked = self._undo_stack.blockSignals(True)
+        try:
+            self._undo_stack.clear()
+            self._session.clear()
+            self._model.reset_from_session(self._session)
+        finally:
+            self._undo_stack.blockSignals(was_blocked)
+            self._reverting = False
+
     def serialize_current_bytes(
         self,
         *,
@@ -378,7 +389,7 @@ class IniEditorTab(QWidget):
 
     def mark_staged(
         self,
-        staged_bytes: bytes,
+        staged_bytes: bytes | None = None,
         *,
         expected_revision: int,
     ) -> bool:
@@ -387,8 +398,9 @@ class IniEditorTab(QWidget):
 
         Parameters
         ----------
-        staged_bytes : bytes
-            Bytes stored into `StagedPatchStore` (or matching `original_bytes`).
+        staged_bytes : bytes | None, default=None
+            Optional replacement bytes (e.g., when codec fell back to UTF-8);
+            when ``None``, reclaims retired `StableVector` slots via `.clone()`.
         expected_revision : int
             Document revision captured when staging started.
 
@@ -399,9 +411,12 @@ class IniEditorTab(QWidget):
         """
         if expected_revision != self._revision:
             return False
-        self._session.reload_from_bytes(staged_bytes, update_original=False)
+        if staged_bytes is None:
+            self._session.reclaim_retired()
+        else:
+            self._session.reload_from_bytes(staged_bytes, update_original=False)
+            self._model.reset_from_session(self._session)
         self._reverted_to_original = False
-        self._model.reset_from_session(self._session)
         self._undo_stack.setClean()
         self._refresh_encoding_label()
         self._refresh_diagnostics()
@@ -507,21 +522,11 @@ class IniEditorTab(QWidget):
         tuple[IniDiagnosticInfo, ...]
             Diagnostics describing repairs performed by `lotm.ini`.
         """
-        before_bytes: bytes | None = None
         try:
-            before_bytes, _warn = self._session.serialize_bytes()
-            repairs = self._session.repair(unsafe=unsafe)
-            after_bytes, _warn_after = self._session.serialize_bytes()
-            self._session.reload_from_bytes(before_bytes, update_original=False)
-            self._model.reset_from_session(self._session)
+            before_bytes, after_bytes, repairs = self._session.preview_repair(
+                unsafe=unsafe,
+            )
         except ForgeError as exc:
-            if before_bytes is not None:
-                with contextlib.suppress(ForgeError):
-                    self._session.reload_from_bytes(
-                        before_bytes,
-                        update_original=False,
-                    )
-                    self._model.reset_from_session(self._session)
             self.status_message.emit(f"Repair failed: {exc.user_message}")
             return ()
         if after_bytes != before_bytes:

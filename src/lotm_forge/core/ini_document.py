@@ -47,6 +47,7 @@ from .format_options import (
     encode_document_text,
 )
 from .ini_schema import NodePath
+from .paths import read_bounded_disk_bytes
 
 
 class IniNodeKind(StrEnum):
@@ -694,8 +695,8 @@ class IniDocumentSession:
         """
         Open and parse a `.ini` or `.inc` file from disk.
 
-        Checks `file_path.stat().st_size` against `MAX_INI_FILE_SIZE` before
-        reading bytes into RAM.
+        Opens `file_path` once and enforces `MAX_INI_FILE_SIZE` via `os.fstat`
+        before reading payload bytes into RAM.
 
         Parameters
         ----------
@@ -719,28 +720,14 @@ class IniDocumentSession:
             If `file_path` extension is invalid or `strict=True` fails parsing.
         """
         path = Path(file_path)
-        try:
-            if not path.is_file():
-                raise IniIOError(
-                    f"INI/INC file not found: '{path}'.",
-                    str(path),
-                )
-            file_size = path.stat().st_size
-        except OSError as exc:
-            raise_translated_ini_error(exc, f"inspect '{path.name}'")
-
-        if file_size > MAX_INI_FILE_SIZE:
-            raise IniSecurityForgeError(
-                f"File '{path.name}' ({file_size:,} bytes) exceeds maximum allowed "
-                f"INI/INC size ({MAX_INI_FILE_SIZE:,} bytes).",
-                str(path),
-            )
-
-        try:
-            raw_bytes = path.read_bytes()
-        except OSError as exc:
-            raise_translated_ini_error(exc, f"read '{path.name}'")
-
+        raw_bytes = read_bounded_disk_bytes(
+            path,
+            MAX_INI_FILE_SIZE,
+            kind_label="INI/INC",
+            security_error_cls=IniSecurityForgeError,
+            io_error_cls=IniIOError,
+            translate_os_error=raise_translated_ini_error,
+        )
         return cls.from_bytes(
             path.name,
             raw_bytes,
@@ -978,6 +965,71 @@ class IniDocumentSession:
             raise_translated_ini_error(exc, f"repair '{self._name}'")
         self._tree_root = _build_tree(self._doc)
         return tuple(_diagnostic_to_info(item) for item in repairs)
+
+    def preview_repair(
+        self,
+        unsafe: bool = False,
+    ) -> tuple[bytes, bytes, tuple[IniDiagnosticInfo, ...]]:
+        """
+        Evaluate `ConstructFile.repair(unsafe=unsafe)` on a cloned AST safely.
+
+        Avoids mutating the live `ConstructFile` or mirror tree while computing
+        `(before_bytes, after_bytes, repairs)` for `RepairDocumentCommand`.
+
+        Parameters
+        ----------
+        unsafe : bool, default=False
+            If ``True``, enables potentially lossy structural repairs.
+
+        Returns
+        -------
+        tuple[bytes, bytes, tuple[IniDiagnosticInfo, ...]]
+            Pair of pre/post serialized bytes and applied repair diagnostics.
+        """
+        before_bytes, _warn = self.serialize_bytes()
+        try:
+            cloned_doc = self._doc.clone()
+            repairs = cloned_doc.repair(unsafe=unsafe)
+        except Exception as exc:
+            raise_translated_ini_error(exc, f"repair '{self._name}'")
+        cloned_session = IniDocumentSession(
+            self._name,
+            cloned_doc,
+            original_bytes=self._original_bytes,
+            line_ending=self._line_ending,
+        )
+        after_bytes, _warn_after = cloned_session.serialize_bytes()
+        return (
+            before_bytes,
+            after_bytes,
+            tuple(_diagnostic_to_info(item) for item in repairs),
+        )
+
+    def reclaim_retired(self, *, new_original_bytes: bytes | None = None) -> None:
+        """
+        Reclaim retired `StableVector` slots via C++ `.clone()` without re-parsing.
+
+        Parameters
+        ----------
+        new_original_bytes : bytes | None, default=None
+            Optional baseline bytes to retain (e.g., after a disk save).
+        """
+        try:
+            cloned_doc = self._doc.clone()
+        except Exception as exc:
+            raise_translated_ini_error(exc, f"compact '{self._name}'")
+        self._doc = cloned_doc
+        if new_original_bytes is not None:
+            self._original_bytes = bytes(new_original_bytes)
+            self._line_ending = detect_line_ending(
+                new_original_bytes,
+                cloned_doc.source_encoding or "utf-8",
+            )
+
+    def clear(self) -> None:
+        """Release all child AST nodes owned by this session on teardown."""
+        self._doc.clear()
+        self._tree_root = IniTreeItem(IniNodeKind.BLOCK, self._name)
 
     def reload_from_bytes(
         self,

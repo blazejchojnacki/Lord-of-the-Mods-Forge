@@ -199,7 +199,7 @@ def test_ini_editor_tab_protocol_inspectors_context_menu_and_undo(
         with monkeypatch.context() as mp:
             mp.setattr(
                 tab.session,
-                "repair",
+                "preview_repair",
                 lambda *, unsafe=False: (_ for _ in ()).throw(
                     ForgeError("repair failure"),
                 ),
@@ -485,4 +485,103 @@ def test_str_editor_tab_crud_filters_duplicates_format_and_lifecycle(
         bad_str_tab.cancel_pending_work()
     finally:
         tab.cancel_pending_work()
+        manager.shutdown()
+
+
+def test_editor_tabs_mark_staged_clone_reclaim_and_release_resources(
+    qtbot: QtBot,
+    tmp_path: Path,
+) -> None:
+    ini_session = IniDocumentSession.from_bytes("unit.ini", _SAMPLE_INI)
+    ini_origin = ArchiveOrigin(
+        workspace_id="ws-ini",
+        source_archives=(tmp_path / "ini.big",),
+        source_label="ini.big",
+        entry_name=r"data\ini\unit.ini",
+        is_overlay=False,
+    )
+    str_session = StrDocumentSession.from_bytes("unit.str", _SAMPLE_STR)
+    str_origin = ArchiveOrigin(
+        workspace_id="ws-str",
+        source_archives=(tmp_path / "str.big",),
+        source_label="str.big",
+        entry_name=r"data\unit.str",
+        is_overlay=False,
+    )
+    manager = JobManager(max_threads=1)
+    ini_tab = IniEditorTab(ini_session, ini_origin, manager)
+    str_tab = StrEditorTab(str_session, str_origin, manager)
+    qtbot.addWidget(ini_tab)
+    qtbot.addWidget(str_tab)
+
+    try:
+        # Edit INI tab so undo stack is dirty and preview timer is active.
+        ini_tab.select_path((3, 0))
+        ini_tab._stmt_value.setText("777")
+        ini_tab._apply_statement_inspector()
+        assert ini_tab.is_dirty is True
+        assert ini_tab._preview_timer.isActive() is True
+
+        # mark_staged(None) reclaims retired slots via clone() without re-parsing.
+        assert ini_tab.mark_staged(None, expected_revision=-1) is False
+        assert ini_tab.is_dirty is True
+        ini_doc_before = ini_tab.session._doc
+        ini_orig_before = ini_tab.session.original_bytes
+        assert ini_tab.mark_staged(expected_revision=ini_tab.revision) is True
+        assert ini_tab.is_dirty is False
+        assert ini_tab.is_reverted_to_original is False
+        assert ini_tab.session._doc is not ini_doc_before
+        assert ini_tab.session.original_bytes == ini_orig_before
+        assert "777" in ini_tab.session.render()
+        assert "777" in ini_tab.preview_editor.toPlainText()
+
+        # Make another edit then release_resources() for teardown.
+        ini_tab._stmt_value.setText("888")
+        ini_tab._apply_statement_inspector()
+        assert ini_tab.is_dirty is True
+        ini_tab.release_resources()
+        assert ini_tab._preview_timer.isActive() is False
+        assert ini_tab._active_preview_handle is None
+        assert ini_tab._active_format_handle is None
+        ini_stack = ini_tab.undo_stack()
+        assert ini_stack is not None
+        assert ini_stack.count() == 0
+        assert ini_tab.is_dirty is False
+        assert ini_tab.session.tree_root.children == []
+        assert ini_tab.model.rowCount() == 0
+        assert ini_tab._reverting is False
+
+        # Edit STR tab so undo stack is dirty, then mark_staged(None).
+        str_tab.select_source_row(0)
+        str_tab._text_edit.setPlainText("Compacted Hero")
+        str_tab._on_apply_entry()
+        assert str_tab.is_dirty is True
+
+        assert str_tab.mark_staged(None, expected_revision=-1) is False
+        assert str_tab.is_dirty is True
+        str_doc_before = str_tab.session._doc
+        str_orig_before = str_tab.session.original_bytes
+        assert str_tab.mark_staged(expected_revision=str_tab.revision) is True
+        assert str_tab.is_dirty is False
+        assert str_tab.is_reverted_to_original is False
+        assert str_tab.session._doc is not str_doc_before
+        assert str_tab.session.original_bytes == str_orig_before
+        assert str_tab.session.entries[0].text == "Compacted Hero"
+
+        # Make another edit then release_resources() for teardown.
+        str_tab._text_edit.setPlainText("Before Teardown")
+        str_tab._on_apply_entry()
+        assert str_tab.is_dirty is True
+        str_tab.release_resources()
+        assert str_tab._active_format_handle is None
+        str_stack = str_tab.undo_stack()
+        assert str_stack is not None
+        assert str_stack.count() == 0
+        assert str_tab.is_dirty is False
+        assert str_tab.session.entries == ()
+        assert str_tab.model.rowCount() == 0
+        assert str_tab._reverting is False
+    finally:
+        ini_tab.cancel_pending_work()
+        str_tab.cancel_pending_work()
         manager.shutdown()

@@ -541,7 +541,10 @@ class EditorController(QObject):
                     "utf-8" if warning is not None else tab.session.source_encoding
                 )
                 store.stage(origin.entry_name, serialized, effective_enc)
-                tab.mark_staged(serialized, expected_revision=tab.revision)
+                tab.mark_staged(
+                    serialized if warning is not None else None,
+                    expected_revision=tab.revision,
+                )
                 self.staged_store_changed.emit(
                     origin.workspace_id,
                     store.count,

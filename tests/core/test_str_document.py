@@ -9,13 +9,20 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+import os
 import stat
 from pathlib import Path
+from typing import Self
 
 import pytest
 from lotm.strings import MAX_STR_FILE_SIZE
 
-from lotm_forge.core.errors import StrIOError, StrSecurityForgeError, StrValidationError
+from lotm_forge.core.errors import (
+    StrDocumentError,
+    StrIOError,
+    StrSecurityForgeError,
+    StrValidationError,
+)
 from lotm_forge.core.format_options import FormatPreset, StrFormatOptionsSpec
 from lotm_forge.core.str_document import (
     StrDocumentSession,
@@ -79,11 +86,21 @@ def test_str_session_from_disk_and_pre_read_size_guard(
         st_mode = stat.S_IFREG | 0o644
         st_size = MAX_STR_FILE_SIZE + 1
 
-    def fail_if_read_called(_self: Path) -> bytes:
-        raise AssertionError("read_bytes must not be called for oversized STR files")
+    class _FakeHandle:
+        def __enter__(self) -> Self:
+            return self
 
-    monkeypatch.setattr(Path, "stat", lambda self, **_kw: _FakeStat())
-    monkeypatch.setattr(Path, "read_bytes", fail_if_read_called)
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def fileno(self) -> int:
+            return 42
+
+        def read(self, _size: int = -1) -> bytes:
+            raise AssertionError("read must not be called for oversized STR files")
+
+    monkeypatch.setattr(Path, "open", lambda _self, *_a, **_kw: _FakeHandle())
+    monkeypatch.setattr(os, "fstat", lambda _fd: _FakeStat())
     with pytest.raises(StrSecurityForgeError):
         StrDocumentSession.from_disk(str_path)
 
@@ -220,3 +237,117 @@ def test_build_str_preview_snapshot_normal_and_truncated() -> None:
 
     with pytest.raises(StrSecurityForgeError):
         StrDocumentSession.from_bytes("huge.str", b"x" * (MAX_STR_FILE_SIZE + 1))
+
+
+def test_str_session_reclaim_retired_and_clear(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    initial = _sample_str_bytes()
+    session = StrDocumentSession.from_bytes("lotr.str", initial)
+
+    # Mutate entries to retire StableVector slots and keep new_original_bytes=None.
+    session.remove_entry(1)
+    session.edit_entry(
+        0,
+        StrEntrySnapshot(
+            category="OBJECT",
+            identifier="GondorSoldier",
+            text="Compacted Soldier",
+        ),
+    )
+    doc_before = session._doc
+
+    session.reclaim_retired()
+    assert session._doc is not doc_before
+    assert session.original_bytes == initial
+    assert session.line_ending == "\r\n"
+    assert [e.text for e in session.entries] == [
+        "Compacted Soldier",
+        "Recruit Gondor Soldiers\\nCost: 200",
+    ]
+
+    # Passing new_original_bytes updates baseline bytes and line_ending.
+    new_baseline = b'OBJECT:GondorSoldier\n"Compacted Soldier"\nEND\n'
+    doc_before_second = session._doc
+    session.reclaim_retired(new_original_bytes=new_baseline)
+    assert session._doc is not doc_before_second
+    assert session.original_bytes == new_baseline
+    assert str(session.line_ending) == "\n"
+    assert session.entries[0].text == "Compacted Soldier"
+
+    # Error translation when C++ clone() fails.
+    class _FailingCloneStrDoc:
+        source_encoding = "utf-8"
+
+        def clone(self) -> object:
+            raise OSError("str clone io failure")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(session, "_doc", _FailingCloneStrDoc())
+        with pytest.raises(StrIOError, match=r"compact 'lotr\.str'"):
+            session.reclaim_retired()
+
+    # clear() releases native entries and resets row index.
+    session.clear()
+    assert len(session._doc) == 0
+    assert session.entries == ()
+    assert session.render() == ""
+
+    # Non-UTF-8 encoding survives native clone() inside reclaim_retired().
+    cp_str_bytes = 'MISC:Cafe\r\n"Café Élodie"\r\nEND\r\n'.encode("cp1252")
+    cp_str_session = StrDocumentSession.from_bytes("cp.str", cp_str_bytes)
+    assert cp_str_session.source_encoding == "cp1252"
+    cp_str_session.reclaim_retired()
+    assert cp_str_session.source_encoding == "cp1252"
+    assert cp_str_session.line_ending == "\r\n"
+
+
+def test_str_session_additional_bounds_and_error_translation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = StrDocumentSession.from_bytes("edge.str", _sample_str_bytes())
+
+    with pytest.raises(StrValidationError, match="Source row"):
+        session.move_entry(-1, 0)
+
+    with pytest.raises(StrSecurityForgeError):
+        session.reload_from_bytes(b"x" * (MAX_STR_FILE_SIZE + 1))
+
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            "lotm_forge.core.str_document.parse_str",
+            lambda *_a, **_kw: (_ for _ in ()).throw(ValueError("bad str")),
+        )
+        with pytest.raises(StrValidationError, match=r"reload 'edge\.str'"):
+            session.reload_from_bytes(b'GUI:Ok\n"OK"\nEND\n')
+
+    class _FailingStrDoc:
+        def __init__(self, real_doc: object) -> None:
+            self._real = real_doc
+
+        def __len__(self) -> int:
+            return len(self._real)  # type: ignore[arg-type]
+
+        def __iter__(self) -> object:
+            return iter(self._real)  # type: ignore[call-overload]
+
+        def __getitem__(self, idx: int) -> object:
+            return self._real[idx]  # type: ignore[index]
+
+        def pop(self, _idx: int) -> object:
+            raise RuntimeError("pop failed")
+
+        def move(self, _src: int, _dst: int) -> None:
+            raise RuntimeError("move failed")
+
+        def print(self, _opts: object = None) -> str:
+            raise RuntimeError("print failed")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(session, "_doc", _FailingStrDoc(session._doc))
+        with pytest.raises(StrDocumentError, match="remove STR entry"):
+            session.remove_entry(0)
+        with pytest.raises(StrDocumentError, match="move STR entry"):
+            session.move_entry(0, 1)
+        with pytest.raises(StrDocumentError, match=r"render 'edge\.str'"):
+            session.render()

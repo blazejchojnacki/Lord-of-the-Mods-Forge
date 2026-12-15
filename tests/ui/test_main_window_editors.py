@@ -670,3 +670,82 @@ def test_main_window_overlay_reload_staged_prompt(
         window.close_all_tabs(force=True)
         window.close()
         manager.shutdown()
+
+
+def test_main_window_close_event_releases_editor_resources(
+    qtbot: QtBot,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ini_keep = tmp_path / "keep.ini"
+    ini_keep.write_bytes(b"Object KeepHero\n    MaxHealth = 100\nEnd\n")
+    ini_single = tmp_path / "single.ini"
+    ini_single.write_bytes(b"Object SingleHero\n    MaxHealth = 50\nEnd\n")
+    str_keep = tmp_path / "keep.str"
+    str_keep.write_bytes(b'OBJECT:KeepHero\n"Keep Hero"\nEND\n')
+
+    store = SettingsStore(tmp_path / "settings.json")
+    manager = JobManager(max_threads=1)
+    window = MainWindow(
+        settings_store=store,
+        job_manager=manager,
+        theme_applier=lambda _theme: None,
+    )
+    qtbot.addWidget(window)
+
+    try:
+        for path in (ini_keep, ini_single, str_keep):
+            with qtbot.waitSignal(
+                window.editor_controller.editor_opened, timeout=5_000
+            ):
+                window.open_config_file(path)
+        assert window.tab_widget.count() == 3
+
+        ini_keep_tab = window.tab_widget.widget(0)
+        ini_single_tab = window.tab_widget.widget(1)
+        str_keep_tab = window.tab_widget.widget(2)
+        assert isinstance(ini_keep_tab, IniEditorTab)
+        assert isinstance(ini_single_tab, IniEditorTab)
+        assert isinstance(str_keep_tab, StrEditorTab)
+
+        # Make non-dirty-free undo history or keep clean after push?
+        # Keep tabs clean (after staging/clean or verify AST/model populated)
+        # so closeEvent reaches Step 4 without blocking modal prompts.
+        released_tabs: list[object] = []
+
+        def wrap_release(tab: IniEditorTab | StrEditorTab) -> None:
+            original_release = tab.release_resources
+
+            def _spy() -> None:
+                released_tabs.append(tab)
+                original_release()
+
+            monkeypatch.setattr(tab, "release_resources", _spy)
+
+        wrap_release(ini_keep_tab)
+        wrap_release(ini_single_tab)
+        wrap_release(str_keep_tab)
+
+        # Closing a single tab while the window stays open skips release_resources().
+        assert window.close_tab_at(1) is True
+        assert ini_single_tab not in released_tabs
+        assert window.tab_widget.count() == 2
+
+        # MainWindow.closeEvent marks _is_closing=True and releases both remaining tabs.
+        ev = QCloseEvent()
+        window.closeEvent(ev)
+        assert ev.isAccepted() is True
+        assert window._is_closing is True
+        assert set(released_tabs) == {ini_keep_tab, str_keep_tab}
+        assert ini_keep_tab.session.tree_root.children == []
+        assert ini_keep_tab.model.rowCount() == 0
+        assert str_keep_tab.session.entries == ()
+        assert str_keep_tab.model.rowCount() == 0
+        ini_stack = ini_keep_tab.undo_stack()
+        str_stack = str_keep_tab.undo_stack()
+        assert ini_stack is not None and ini_stack.count() == 0
+        assert str_stack is not None and str_stack.count() == 0
+    finally:
+        window.close_all_tabs(force=True)
+        window.close()
+        manager.shutdown()

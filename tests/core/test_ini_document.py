@@ -9,13 +9,20 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+import os
 import stat
 from pathlib import Path
+from typing import Self
 
 import pytest
 from lotm.ini import MAX_INI_FILE_SIZE
 
-from lotm_forge.core.errors import IniIOError, IniSecurityForgeError, IniValidationError
+from lotm_forge.core.errors import (
+    IniError,
+    IniIOError,
+    IniSecurityForgeError,
+    IniValidationError,
+)
 from lotm_forge.core.format_options import (
     FormatPreset,
     IniFormatOptionsSpec,
@@ -119,11 +126,21 @@ def test_ini_session_from_disk_and_pre_read_size_guard(
         st_mode = stat.S_IFREG | 0o644
         st_size = MAX_INI_FILE_SIZE + 1
 
-    def fail_if_read_called(_self: Path) -> bytes:
-        raise AssertionError("read_bytes must not be called for oversized files")
+    class _FakeHandle:
+        def __enter__(self) -> Self:
+            return self
 
-    monkeypatch.setattr(Path, "stat", lambda self, **_kw: _FakeStat())
-    monkeypatch.setattr(Path, "read_bytes", fail_if_read_called)
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def fileno(self) -> int:
+            return 42
+
+        def read(self, _size: int = -1) -> bytes:
+            raise AssertionError("read must not be called for oversized files")
+
+    monkeypatch.setattr(Path, "open", lambda _self, *_a, **_kw: _FakeHandle())
+    monkeypatch.setattr(os, "fstat", lambda _fd: _FakeStat())
     with pytest.raises(IniSecurityForgeError):
         IniDocumentSession.from_disk(ini_path)
 
@@ -379,3 +396,162 @@ def test_build_ini_preview_snapshot_normal_and_truncated() -> None:
     oversized = b"x" * (MAX_INI_FILE_SIZE + 1)
     with pytest.raises(IniSecurityForgeError):
         IniDocumentSession.from_bytes("huge.ini", oversized)
+
+
+def test_ini_session_reclaim_retired_and_clear(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    initial_bytes = (
+        b"Object HeroA\r\n    MaxHealth = 100\r\n    BuildCost = 200\r\nEnd\r\n"
+    )
+    session = IniDocumentSession.from_bytes("hero.ini", initial_bytes)
+    assert session.tree_root.row == 0
+
+    # Create retired StableVector slots and keep new_original_bytes=None.
+    session.remove_node((0, 1))
+    session.edit_statement((0, 0), key="MaxHealth", value="450", has_equals=True)
+    doc_before_reclaim = session._doc
+
+    session.reclaim_retired()
+    assert session._doc is not doc_before_reclaim
+    assert session.original_bytes == initial_bytes
+    assert session.line_ending == "\r\n"
+    assert session.snapshot_at((0, 0)).value == "450"
+    assert len(session.tree_root.children[0].children) == 1
+
+    # Passing new_original_bytes updates baseline bytes and line_ending.
+    updated_baseline = b"Object HeroA\n    MaxHealth = 450\nEnd\n"
+    doc_before_second = session._doc
+    session.reclaim_retired(new_original_bytes=updated_baseline)
+    assert session._doc is not doc_before_second
+    assert session.original_bytes == updated_baseline
+    assert str(session.line_ending) == "\n"
+    assert session.snapshot_at((0, 0)).value == "450"
+
+    # Error translation when C++ clone() fails.
+    class _FailingCloneDoc:
+        source_encoding = "utf-8"
+
+        def clone(self) -> object:
+            raise OSError("clone io failure")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(session, "_doc", _FailingCloneDoc())
+        with pytest.raises(IniIOError, match=r"compact 'hero\.ini'"):
+            session.reclaim_retired()
+
+    # clear() releases native AST nodes and empties the mirror tree.
+    session.clear()
+    assert len(session._doc) == 0
+    assert session.tree_root.children == []
+    assert session.tree_root.label == "hero.ini"
+    assert session.render() == ""
+
+    # Non-UTF-8 encoding survives native clone() inside reclaim_retired().
+    cp_bytes = "Object Café\r\n    DisplayName = Élodie\r\nEnd\r\n".encode("cp1252")
+    cp_session = IniDocumentSession.from_bytes("cp.ini", cp_bytes)
+    assert cp_session.source_encoding == "cp1252"
+    cp_session.reclaim_retired()
+    assert cp_session.source_encoding == "cp1252"
+    assert cp_session.line_ending == "\r\n"
+
+
+def test_ini_session_preview_repair_leaves_live_session_untouched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    broken = b"Object UnclosedHero\r\n    MaxHealth = 500\r\n"
+    session = IniDocumentSession.from_bytes("broken.ini", broken)
+    live_root = session.tree_root
+    live_render = session.render()
+    live_diags = session.diagnostics()
+    assert len(live_diags) >= 1
+
+    expected_before, _warn = session.serialize_bytes()
+    before_bytes, after_bytes, repairs = session.preview_repair(unsafe=False)
+    assert before_bytes == expected_before
+    assert after_bytes != before_bytes
+    assert b"End" in after_bytes
+    assert len(repairs) >= 1
+
+    # Live session AST, rendered text, diagnostics, and mirror tree remain untouched.
+    assert session.render() == live_render
+    assert session.tree_root is live_root
+    assert session.diagnostics() == live_diags
+    assert "End" not in session.render()
+
+    clean = IniDocumentSession.from_bytes("clean.ini", b"Object Ok\nEnd\n")
+    c_before, c_after, c_repairs = clean.preview_repair(unsafe=False)
+    assert c_before == c_after
+    assert c_repairs == ()
+
+    # Non-UTF-8 encoding survives native clone() inside preview_repair().
+    cp_broken = "Object Café\r\n    DisplayName = Élodie\r\n".encode("cp1252")
+    cp_broken_session = IniDocumentSession.from_bytes("cp_broken.ini", cp_broken)
+    assert cp_broken_session.source_encoding == "cp1252"
+    cp_before, cp_after, cp_repairs = cp_broken_session.preview_repair(unsafe=False)
+    assert len(cp_repairs) >= 1
+    assert b"End" in cp_after
+    assert cp_before.decode("cp1252")
+    assert cp_after.decode("cp1252")
+    assert cp_broken_session.source_encoding == "cp1252"
+
+    # Error translation when clone() or cloned_doc.repair() raises.
+    class _FailingRepairClone:
+        def repair(self, *, unsafe: bool = False) -> list[object]:
+            raise RuntimeError(f"repair boom unsafe={unsafe}")
+
+    class _ProxyCloneDoc:
+        def __init__(self, real_doc: object) -> None:
+            self._real = real_doc
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._real, name)
+
+        def clone(self) -> _FailingRepairClone:
+            return _FailingRepairClone()
+
+    with monkeypatch.context() as mp:
+        mp.setattr(session, "_doc", _ProxyCloneDoc(session._doc))
+        with pytest.raises(IniError, match=r"repair 'broken\.ini'"):
+            session.preview_repair(unsafe=True)
+
+
+def test_ini_session_additional_edge_and_error_branches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = IniDocumentSession.from_bytes(
+        "edge.ini",
+        b"#define HP 10\nObject Unit\n    MaxHealth = HP\nEnd\n",
+    )
+
+    # _ast_from_snapshot STATEMENT with text="" and has_equals=True.
+    inserted = session.insert_node(
+        (1,),
+        1,
+        IniNodeSnapshot(
+            IniNodeKind.STATEMENT,
+            key="BuildCost",
+            value="150",
+            has_equals=True,
+        ),
+    )
+    assert session.snapshot_at(inserted).key == "BuildCost"
+    assert session.snapshot_at(inserted).value == "150"
+
+    # Container resolution errors: out-of-bounds parent and non-block parent.
+    with pytest.raises(IniValidationError, match="out of bounds"):
+        session.snapshot_at((99, 0))
+    with pytest.raises(IniValidationError, match="not a container block"):
+        session.snapshot_at((0, 0))
+
+    # reload_from_bytes size limit and parse error translation.
+    with pytest.raises(IniSecurityForgeError):
+        session.reload_from_bytes(b"x" * (MAX_INI_FILE_SIZE + 1))
+
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            "lotm_forge.core.ini_document.parse_ini",
+            lambda *_a, **_kw: (_ for _ in ()).throw(ValueError("bad ini")),
+        )
+        with pytest.raises(IniValidationError, match=r"reload 'edge\.ini'"):
+            session.reload_from_bytes(b"Object A\nEnd\n")

@@ -9,10 +9,14 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+import contextlib
 import os
+import stat
+from collections.abc import Callable
 from pathlib import Path
+from typing import NoReturn
 
-from .errors import ArchiveIOError
+from .errors import ArchiveIOError, ForgeError
 
 
 def resolve_path(path: str | os.PathLike[str]) -> Path:
@@ -161,11 +165,87 @@ def normalize_virtual_path(raw_path: str) -> tuple[str, ...]:
     return tuple(segment for segment in normalized.split("\\") if segment)
 
 
+def read_bounded_disk_bytes(
+    file_path: str | os.PathLike[str],
+    max_bytes: int,
+    *,
+    kind_label: str,
+    security_error_cls: type[ForgeError],
+    io_error_cls: type[ForgeError],
+    translate_os_error: Callable[[OSError, str], NoReturn],
+) -> bytes:
+    """
+    Open `file_path` once, enforce `max_bytes` via `os.fstat`, and read payload.
+
+    Parameters
+    ----------
+    file_path : str | os.PathLike[str]
+        Candidate regular file on disk.
+    max_bytes : int
+        Maximum permitted byte size before raising `security_error_cls`.
+    kind_label : str
+        Human-readable document kind label for diagnostic messages.
+    security_error_cls : type[ForgeError]
+        Security exception raised when the file exceeds `max_bytes`.
+    io_error_cls : type[ForgeError]
+        I/O exception raised when `file_path` is absent or not a regular file.
+    translate_os_error : Callable[[OSError, str], NoReturn]
+        Domain error translator invoked on unexpected `OSError` failures.
+
+    Returns
+    -------
+    bytes
+        Raw file bytes up to `max_bytes`.
+    """
+    path = Path(file_path)
+    try:
+        with path.open("rb") as handle:
+            st = os.fstat(handle.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                raise io_error_cls(
+                    f"{kind_label} file not found: '{path}'.",
+                    str(path),
+                )
+            if st.st_size > max_bytes:
+                raise security_error_cls(
+                    f"File '{path.name}' ({st.st_size:,} bytes) exceeds maximum "
+                    f"allowed {kind_label} size ({max_bytes:,} bytes).",
+                    str(path),
+                )
+            data = handle.read(max_bytes + 1)
+    except (FileNotFoundError, IsADirectoryError) as exc:
+        raise io_error_cls(
+            f"{kind_label} file not found: '{path}'.",
+            str(exc),
+        ) from exc
+    except PermissionError as exc:
+        is_directory = False
+        with contextlib.suppress(OSError):
+            is_directory = path.is_dir()
+        if is_directory:
+            raise io_error_cls(
+                f"{kind_label} file not found: '{path}'.",
+                str(exc),
+            ) from exc
+        translate_os_error(exc, f"read '{path.name}'")
+    except OSError as exc:
+        translate_os_error(exc, f"read '{path.name}'")
+
+    if len(data) > max_bytes:
+        raise security_error_cls(
+            f"File '{path.name}' exceeds maximum allowed "
+            f"{kind_label} size ({max_bytes:,} bytes).",
+            str(path),
+        )
+    return data
+
+
 __all__ = [
     "is_path_inside",
     "is_same_or_nested_path",
     "normalize_path_key",
     "normalize_virtual_path",
     "normalized_path_parts",
+    "read_bounded_disk_bytes",
     "resolve_path",
 ]

@@ -36,6 +36,7 @@ from .format_options import (
     detect_line_ending,
     encode_document_text,
 )
+from .paths import read_bounded_disk_bytes
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,8 +257,8 @@ class StrDocumentSession:
         """
         Open and parse a `.str` localization file from disk.
 
-        Checks `file_path.stat().st_size` against `MAX_STR_FILE_SIZE` before
-        reading bytes into RAM.
+        Opens `file_path` once and enforces `MAX_STR_FILE_SIZE` via `os.fstat`
+        before reading payload bytes into RAM.
 
         Parameters
         ----------
@@ -281,28 +282,14 @@ class StrDocumentSession:
             If the extension is invalid or `strict=True` fails parsing.
         """
         path = Path(file_path)
-        try:
-            if not path.is_file():
-                raise StrIOError(
-                    f"STR file not found: '{path}'.",
-                    str(path),
-                )
-            file_size = path.stat().st_size
-        except OSError as exc:
-            raise_translated_str_error(exc, f"inspect '{path.name}'")
-
-        if file_size > MAX_STR_FILE_SIZE:
-            raise StrSecurityForgeError(
-                f"File '{path.name}' ({file_size:,} bytes) exceeds maximum allowed "
-                f"STR size ({MAX_STR_FILE_SIZE:,} bytes).",
-                str(path),
-            )
-
-        try:
-            raw_bytes = path.read_bytes()
-        except OSError as exc:
-            raise_translated_str_error(exc, f"read '{path.name}'")
-
+        raw_bytes = read_bounded_disk_bytes(
+            path,
+            MAX_STR_FILE_SIZE,
+            kind_label="STR",
+            security_error_cls=StrSecurityForgeError,
+            io_error_cls=StrIOError,
+            translate_os_error=raise_translated_str_error,
+        )
         return cls.from_bytes(
             path.name,
             raw_bytes,
@@ -682,6 +669,32 @@ class StrDocumentSession:
                 raw_bytes,
                 fresh_doc.source_encoding or "utf-8",
             )
+        self._rebuild_index()
+
+    def reclaim_retired(self, *, new_original_bytes: bytes | None = None) -> None:
+        """
+        Reclaim retired `StableVector` entries via C++ `.clone()` without re-parsing.
+
+        Parameters
+        ----------
+        new_original_bytes : bytes | None, default=None
+            Optional baseline bytes to retain (e.g., after a disk save).
+        """
+        try:
+            cloned_doc = self._doc.clone()
+        except Exception as exc:
+            raise_translated_str_error(exc, f"compact '{self._name}'")
+        self._doc = cloned_doc
+        if new_original_bytes is not None:
+            self._original_bytes = bytes(new_original_bytes)
+            self._line_ending = detect_line_ending(
+                new_original_bytes,
+                cloned_doc.source_encoding or "utf-8",
+            )
+
+    def clear(self) -> None:
+        """Release all child AST nodes owned by this session on teardown."""
+        self._doc.clear()
         self._rebuild_index()
 
 

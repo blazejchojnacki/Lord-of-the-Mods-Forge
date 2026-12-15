@@ -72,6 +72,7 @@ from .paths import (
     normalize_path_key,
     normalize_virtual_path,
     normalized_path_parts,
+    read_bounded_disk_bytes,
     resolve_path,
 )
 from .pipeline import (
@@ -204,5 +205,6 @@ __all__ = [
     "normalized_path_parts",
     "pack_directory",
     "parse_allowed_delimiter_token",
+    "read_bounded_disk_bytes",
     "resolve_path",
 ]

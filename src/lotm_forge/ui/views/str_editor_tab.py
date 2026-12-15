@@ -252,6 +252,19 @@ class StrEditorTab(QWidget):
         self._active_format_handle = None
         self._pending_format_before_bytes = None
 
+    def release_resources(self) -> None:
+        """Cancel pending work and release native AST nodes before destruction."""
+        self.cancel_pending_work()
+        self._reverting = True
+        was_blocked = self._undo_stack.blockSignals(True)
+        try:
+            self._undo_stack.clear()
+            self._session.clear()
+            self._model.reset_from_session(self._session)
+        finally:
+            self._undo_stack.blockSignals(was_blocked)
+            self._reverting = False
+
     def serialize_current_bytes(
         self,
         *,
@@ -306,7 +319,7 @@ class StrEditorTab(QWidget):
 
     def mark_staged(
         self,
-        staged_bytes: bytes,
+        staged_bytes: bytes | None = None,
         *,
         expected_revision: int,
     ) -> bool:
@@ -315,8 +328,9 @@ class StrEditorTab(QWidget):
 
         Parameters
         ----------
-        staged_bytes : bytes
-            Staged bytes stored into `StagedPatchStore`.
+        staged_bytes : bytes | None, default=None
+            Optional replacement bytes (e.g., when codec fell back to UTF-8);
+            when ``None``, reclaims retired `StableVector` slots via `.clone()`.
         expected_revision : int
             Document revision captured when staging started.
 
@@ -327,9 +341,12 @@ class StrEditorTab(QWidget):
         """
         if expected_revision != self._revision:
             return False
-        self._session.reload_from_bytes(staged_bytes, update_original=False)
+        if staged_bytes is None:
+            self._session.reclaim_retired()
+        else:
+            self._session.reload_from_bytes(staged_bytes, update_original=False)
+            self._model.reset_from_session(self._session)
         self._reverted_to_original = False
-        self._model.reset_from_session(self._session)
         self._undo_stack.setClean()
         self._refresh_encoding_label()
         self._refresh_banners_and_categories()

@@ -17,7 +17,14 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QMimeData, Qt, QTimer, QUrl, Slot
+from PySide6.QtCore import (
+    QByteArray,
+    QMimeData,
+    Qt,
+    QTimer,
+    QUrl,
+    Slot,
+)
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -667,6 +674,8 @@ class MainWindow(QMainWindow):
             if stack is not None:
                 self._undo_group.removeStack(stack)
             self._editor_controller.unregister_editor(widget)
+            if self._is_closing:
+                widget.release_resources()
         elif isinstance(widget, ArchiveTab):
             if not isinstance(widget, OverlayTab):
                 key = self._lookup_tab_key(widget)
@@ -1963,6 +1972,8 @@ class MainWindow(QMainWindow):
 
     def _on_editor_title_changed(self, tab: EditorTab) -> None:
         """Update tab bar caption, tooltip, and window title when an editor changes."""
+        if self._is_closing:
+            return
         idx = self._tab_widget.indexOf(tab)
         if idx >= 0:
             self._tab_widget.setTabText(idx, tab.tab_title)

@@ -155,6 +155,7 @@ def compare_archives(
     target_path: str | os.PathLike[str],
     *,
     filter_pattern: str = "",
+    progress_callback: ProgressCallback | None = None,
 ) -> tuple[DiffSummary, BigArchiveSession, BigArchiveSession]:
     """
     Compare two BIG4 archives and return a `DiffSummary` alongside open sessions.
@@ -170,11 +171,24 @@ def compare_archives(
         Path to the target/modified `.big` archive.
     filter_pattern : str, default=""
         Optional glob pattern restricting which entries are compared.
+    progress_callback : ProgressCallback | None, default=None
+        Optional callback receiving `ProgressInfo`; return ``False`` to cancel.
 
     Returns
     -------
     tuple[DiffSummary, BigArchiveSession, BigArchiveSession]
         Tuple of ``(summary, base_session, target_session)``.
+
+    Raises
+    ------
+    ArchiveNotFoundError
+        If `base_path` or `target_path` does not exist.
+    ArchiveFormatError
+        If either archive header or index is malformed.
+    OperationCancelledError
+        If `progress_callback` returns ``False``.
+    ArchiveIOError
+        If opening or comparing the archives fails.
     """
     resolved_base = resolve_path(base_path)
     resolved_target = resolve_path(target_path)
@@ -185,23 +199,31 @@ def compare_archives(
         target_session = BigArchiveSession(resolved_target)
         base_native = base_session._require_archive()
         target_native = target_session._require_archive()
+        was_cancelled = False
 
+        def on_progress(report: ProgressReport) -> bool:
+            nonlocal was_cancelled
+            if progress_callback is None:
+                return True
+            if not progress_callback(_report_to_info(report)):
+                was_cancelled = True
+                return False
+            return True
+
+        native_callback = on_progress if progress_callback is not None else None
         try:
             native_result = diff(
                 base_native,
                 target_native,
                 filter_pattern=filter_pattern or None,
+                progress_callback=native_callback,
             )
         except Exception as exc:
             raise_translated_archive_error(
                 exc,
                 f"compare '{resolved_base.name}' and '{resolved_target.name}'",
+                was_cancelled=was_cancelled,
             )
-
-        base_lookup = {
-            entry.name.lower(): entry
-            for entry in base_session.get_entries(filter_pattern)
-        }
 
         records: list[DiffEntryInfo] = []
         for entry in native_result.added:
@@ -215,16 +237,15 @@ def compare_archives(
                     target_offset=entry.offset,
                 ),
             )
-        for entry in native_result.modified:
-            base_match = base_lookup.get(entry.name.lower())
+        for mod_entry in native_result.modified:
             records.append(
                 DiffEntryInfo(
-                    name=entry.name,
+                    name=mod_entry.name,
                     status=DiffStatus.MODIFIED,
-                    base_size=base_match.size if base_match is not None else None,
-                    target_size=entry.size,
-                    base_offset=base_match.offset if base_match is not None else None,
-                    target_offset=entry.offset,
+                    base_size=mod_entry.base_entry.size,
+                    target_size=mod_entry.target_entry.size,
+                    base_offset=mod_entry.base_entry.offset,
+                    target_offset=mod_entry.target_entry.offset,
                 ),
             )
         for entry in native_result.removed:
@@ -238,8 +259,17 @@ def compare_archives(
                     target_offset=None,
                 ),
             )
+
+        base_lookup = (
+            {
+                entry.name.replace("/", "\\").lower(): entry
+                for entry in base_session.get_entries(filter_pattern)
+            }
+            if native_result.unchanged
+            else {}
+        )
         for entry in native_result.unchanged:
-            base_match = base_lookup.get(entry.name.lower())
+            base_match = base_lookup.get(entry.name.replace("/", "\\").lower())
             records.append(
                 DiffEntryInfo(
                     name=entry.name,
@@ -266,9 +296,11 @@ def compare_archives(
         )
         return summary, base_session, target_session
     except BaseException:
-        if target_session is not None:
-            target_session.close()
-        base_session.close()
+        try:
+            if target_session is not None:
+                target_session.close()
+        finally:
+            base_session.close()
         raise
 
 
@@ -300,6 +332,17 @@ def create_delta_patch(
     -------
     pathlib.Path
         Resolved filesystem path of the created patch archive.
+
+    Raises
+    ------
+    ArchiveNotFoundError
+        If an input archive or destination parent directory does not exist.
+    ArchiveValidationError
+        If `output_file` aliases an open/input archive or paths collide.
+    OperationCancelledError
+        If `progress_callback` returns ``False``.
+    ArchiveIOError
+        If reading inputs or writing the patch archive fails.
     """
     resolved_base = resolve_path(base_path)
     resolved_target = resolve_path(target_path)
@@ -345,12 +388,14 @@ class BigDiffService:
         target_path: str | os.PathLike[str],
         *,
         filter_pattern: str = "",
+        progress_callback: ProgressCallback | None = None,
     ) -> tuple[DiffSummary, BigArchiveSession, BigArchiveSession]:
         """Compare `base_path` against `target_path` and return summary + sessions."""
         return compare_archives(
             base_path,
             target_path,
             filter_pattern=filter_pattern,
+            progress_callback=progress_callback,
         )
 
     def create_patch(

@@ -10,9 +10,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
 from __future__ import annotations
 
 from PySide6.QtCore import QModelIndex, QPoint, Qt, Signal, Slot
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QUndoStack
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -50,6 +51,7 @@ from .preview_registry import (
 from .previews import create_default_preview_registry
 
 _MAX_AUTO_EXPAND_ROWS = 500
+_EDITABLE_CONFIG_EXTENSIONS: frozenset[str] = frozenset({".ini", ".inc", ".str"})
 
 
 class ArchiveTab(QWidget):
@@ -78,6 +80,13 @@ class ArchiveTab(QWidget):
         Emitted with a `TreeNode` when the user triggers Extract Selected.
     extract_all_requested : Signal()
         Emitted when the user triggers Extract All from the context menu.
+    open_in_editor_requested : Signal(object)
+        Emitted with an `ArchiveEntryInfo` when the user clicks 'Open in Editor...'
+        inside a structured preview viewer or tree context menu.
+    export_staged_requested : Signal()
+        Emitted when the user clicks 'Export Patch (.big)...' in the staged bar.
+    discard_staged_requested : Signal()
+        Emitted when the user clicks 'Discard Staged' in the staged bar.
     status_message : Signal(str)
         Emitted with short informational status messages for the status bar.
     """
@@ -85,6 +94,9 @@ class ArchiveTab(QWidget):
     selection_changed = Signal(object)
     extract_requested = Signal(object)
     extract_all_requested = Signal()
+    open_in_editor_requested = Signal(object)
+    export_staged_requested = Signal()
+    discard_staged_requested = Signal()
     status_message = Signal(str)
 
     def __init__(
@@ -111,6 +123,7 @@ class ArchiveTab(QWidget):
         self._active_preview_job_id: str | None = None
         self._active_preview_registration: PreviewRegistration | None = None
         self._viewers: dict[str, BasePreviewWidget] = {}
+        self._theme: str = "dark"
 
         self._tree_model = ArchiveTreeModel(
             tree_root,
@@ -203,6 +216,15 @@ class ArchiveTab(QWidget):
         """Text currently set on the preview placeholder/status message label."""
         return self._message_label.text()
 
+    @property
+    def is_dirty(self) -> bool:
+        """Archive browser tabs never hold direct unsaved editor buffers."""
+        return False
+
+    def undo_stack(self) -> QUndoStack | None:
+        """Archive browser tabs have no undo stack."""
+        return None
+
     def cancel_pending_preview(self) -> None:
         """Cancel any in-flight preview read job owned by this tab."""
         if self._active_preview_handle is not None:
@@ -238,6 +260,18 @@ class ArchiveTab(QWidget):
         """
         menu = QMenu(self)
         if node is not None:
+            if (
+                not node.is_dir
+                and node.entry is not None
+                and node.entry.extension in _EDITABLE_CONFIG_EXTENSIONS
+            ):
+                open_edit_action = menu.addAction("Open in Editor...")
+                entry_target = node.entry
+                open_edit_action.triggered.connect(
+                    lambda _checked=False, target=entry_target: (
+                        self.open_in_editor_requested.emit(target)
+                    ),
+                )
             extract_label = "Extract Folder..." if node.is_dir else "Extract File..."
             extract_action = menu.addAction(extract_label)
             extract_action.triggered.connect(
@@ -361,7 +395,57 @@ class ArchiveTab(QWidget):
         splitter.setStretchFactor(1, 4)
 
         root_layout.addWidget(splitter, stretch=1)
+
+        # Per-workspace staged changes bar (hidden while no entries are staged).
+        self._staged_bar = QFrame(self)
+        self._staged_bar.setObjectName("stagedChangesBar")
+        staged_layout = QHBoxLayout(self._staged_bar)
+        staged_layout.setContentsMargins(8, 4, 8, 4)
+        staged_layout.setSpacing(8)
+        self._staged_label = QLabel(self._staged_bar)
+        self._export_staged_btn = QPushButton(
+            "Export Patch (.big)...", self._staged_bar
+        )
+        self._export_staged_btn.clicked.connect(self.export_staged_requested.emit)
+        self._discard_staged_btn = QPushButton("Discard Staged", self._staged_bar)
+        self._discard_staged_btn.clicked.connect(self.discard_staged_requested.emit)
+        staged_layout.addWidget(self._staged_label, stretch=1)
+        staged_layout.addWidget(self._export_staged_btn)
+        staged_layout.addWidget(self._discard_staged_btn)
+        self._staged_bar.setVisible(False)
+        root_layout.addWidget(self._staged_bar)
+
         self._root_layout = root_layout
+
+    @property
+    def staged_bar_visible(self) -> bool:
+        """Whether the `#stagedChangesBar` footer is currently visible."""
+        return not self._staged_bar.isHidden()
+
+    @property
+    def staged_summary_text(self) -> str:
+        """Current summary label displayed on `#stagedChangesBar`."""
+        return self._staged_label.text()
+
+    def update_staged_summary(self, count: int, total_bytes: int) -> None:
+        """
+        Update visibility and text of `#stagedChangesBar` for staged edits.
+
+        Parameters
+        ----------
+        count : int
+            Number of currently staged entries for this workspace.
+        total_bytes : int
+            Combined byte size of all staged entries.
+        """
+        if count <= 0:
+            self._staged_label.clear()
+            self._staged_bar.setVisible(False)
+            return
+        self._staged_label.setText(
+            f"Staged Changes ({count}) — {format_byte_size(total_bytes)}",
+        )
+        self._staged_bar.setVisible(True)
 
     def _show_opened_placeholder(
         self,
@@ -386,6 +470,19 @@ class ArchiveTab(QWidget):
         self._message_label.setText(text)
         self._preview_stack.setCurrentWidget(self._message_label)
 
+    def set_theme(self, theme: str) -> None:
+        """
+        Update cached preview viewers to match the active application theme.
+
+        Parameters
+        ----------
+        theme : str
+            Active theme identifier (``"dark"`` or ``"light"``).
+        """
+        self._theme = theme
+        for viewer in self._viewers.values():
+            viewer.set_theme(theme)
+
     def _get_or_create_viewer(
         self,
         registration: PreviewRegistration,
@@ -394,6 +491,10 @@ class ArchiveTab(QWidget):
         viewer = self._viewers.get(registration.viewer_id)
         if viewer is None:
             viewer = registration.factory(self._preview_stack)
+            viewer.set_theme(self._theme)
+            viewer.open_in_editor_requested.connect(
+                self.open_in_editor_requested.emit,
+            )
             self._viewers[registration.viewer_id] = viewer
             self._preview_stack.addWidget(viewer)
         return viewer
@@ -483,6 +584,8 @@ class ArchiveTab(QWidget):
             self._session,
             entry.name,
             registration.max_bytes,
+            entry=entry,
+            prepare_fn=registration.prepare_preview,
         )
         queued = Qt.ConnectionType.QueuedConnection
         job.signals.succeeded.connect(self._on_preview_succeeded, queued)
@@ -519,7 +622,11 @@ class ArchiveTab(QWidget):
             return
 
         viewer = self._get_or_create_viewer(registration)
-        viewer.display_payload(self._current_node.entry, result.payload)
+        viewer.display_prepared(
+            self._current_node.entry,
+            result.payload,
+            result.prepared,
+        )
         self._preview_stack.setCurrentWidget(viewer)
 
     @Slot(str, object)

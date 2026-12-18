@@ -12,9 +12,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from PySide6.QtWidgets import QWidget
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QScrollBar, QWidget
 
 from lotm_forge.core.session import ArchiveEntryInfo, PreviewPayload
+
+type PreviewPrepareFn = Callable[[ArchiveEntryInfo, PreviewPayload], object]
 
 
 class BasePreviewWidget(QWidget):
@@ -26,11 +29,19 @@ class BasePreviewWidget(QWidget):
     parent : QWidget | None, default=None
         Optional parent widget.
 
+    Attributes
+    ----------
+    open_in_editor_requested : Signal(object)
+        Optional signal emitted with an `ArchiveEntryInfo` when the viewer's
+        'Open in Editor...' action is triggered.
+
     Notes
     -----
     Using a concrete `QWidget` base class avoids PySide6 `Shiboken.ObjectType`
     metaclass conflicts while keeping viewers strictly typed for `ArchiveTab`.
     """
+
+    open_in_editor_requested = Signal(object)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -53,6 +64,57 @@ class BasePreviewWidget(QWidget):
         raise NotImplementedError(
             "Subclasses of BasePreviewWidget must implement display_payload().",
         )
+
+    def display_prepared(
+        self,
+        entry: ArchiveEntryInfo,
+        payload: PreviewPayload,
+        prepared: object | None,
+    ) -> None:
+        """
+        Render a preview payload using optional off-thread prepared data.
+
+        Parameters
+        ----------
+        entry : ArchiveEntryInfo
+            Metadata for the selected virtual archive entry.
+        payload : PreviewPayload
+            Memory-capped byte payload read from the archive session.
+        prepared : object | None
+            Optional viewer-specific snapshot computed off the UI thread.
+        """
+        self.display_payload(entry, payload)
+
+    def vertical_scroll_bar(self) -> QScrollBar | None:
+        """
+        Return the primary scrollable text viewport's vertical scrollbar, if any.
+
+        Returns
+        -------
+        QScrollBar | None
+            Vertical scrollbar for synchronized diff scrolling, or ``None``.
+        """
+        return None
+
+    def set_theme(self, theme: str) -> None:
+        """
+        Update theme-sensitive viewer styling (e.g., syntax highlighters).
+
+        Parameters
+        ----------
+        theme : str
+            Theme name (``"dark"`` or ``"light"``).
+        """
+
+    def set_open_in_editor_visible(self, visible: bool) -> None:
+        """
+        Toggle visibility of any viewer-provided 'Open in Editor...' action.
+
+        Parameters
+        ----------
+        visible : bool
+            Whether the 'Open in Editor...' button should be shown.
+        """
 
     def clear_preview(self) -> None:
         """Reset the viewer to an empty state."""
@@ -113,6 +175,15 @@ class PreviewRegistration:
         Tie-breaking priority when multiple viewers match the same extension;
         higher values win (allowing future specialized viewers like an INI AST
         editor to supersede the generic text viewer cleanly).
+    supports_text_diff : bool, default=False
+        Whether `DiffTab` may render unified text diffs for entries handled by
+        this viewer.
+    uses_text_limit : bool, default=False
+        Whether `MainWindow` updates this viewer's `max_bytes` when the user
+        changes the text preview memory cap in Preferences.
+    prepare_preview : PreviewPrepareFn | None, default=None
+        Optional pure-Python callable executed off the UI thread by preview
+        workers to pre-parse structured viewer snapshots.
     """
 
     viewer_id: str
@@ -121,6 +192,9 @@ class PreviewRegistration:
     max_bytes: int
     factory: PreviewFactory
     priority: int = 0
+    supports_text_diff: bool = False
+    uses_text_limit: bool = False
+    prepare_preview: PreviewPrepareFn | None = None
 
     def __post_init__(self) -> None:
         if not self.viewer_id.strip():
@@ -255,6 +329,7 @@ class PreviewRegistry:
 __all__ = [
     "BasePreviewWidget",
     "PreviewFactory",
+    "PreviewPrepareFn",
     "PreviewRegistration",
     "PreviewRegistry",
     "normalize_extension",

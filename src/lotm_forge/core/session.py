@@ -19,8 +19,8 @@ from typing import Protocol, Self
 
 from lotm.big import (
     BigArchive,
-    BigArchiveError,
     BigEntry,
+    BigEntryNotFoundError,
     BigOverwriteEntry,
     ProgressReport,
     pack,
@@ -314,15 +314,12 @@ class BigArchiveSession:
         """Resolve a virtual entry and translate missing-entry errors."""
         try:
             return archive.resolve(entry_name)
-        except BigArchiveError as exc:
-            detail = str(exc)
-            if type(exc) is BigArchiveError and "not found" in detail.lower():
-                raise ArchiveNotFoundError(
-                    f"Archive entry '{entry_name}' was not found in "
-                    f"'{self._file_path.name}'.",
-                    detail,
-                ) from exc
-            raise_translated_archive_error(exc, f"resolve '{entry_name}'")
+        except BigEntryNotFoundError as exc:
+            raise ArchiveNotFoundError(
+                f"Archive entry '{entry_name}' was not found in "
+                f"'{self._file_path.name}'.",
+                str(exc),
+            ) from exc
         except Exception as exc:
             raise_translated_archive_error(exc, f"resolve '{entry_name}'")
 
@@ -389,48 +386,15 @@ class BigArchiveSession:
                 truncated=entry.size > 0,
             )
 
-        if entry.size <= max_bytes:
-            try:
-                data = archive.read_entry(entry)
-            except Exception as exc:
-                raise_translated_archive_error(exc, f"read '{entry_name}'")
-            return PreviewPayload(
-                data=data,
-                total_size=entry.size,
-                truncated=False,
-            )
-
-        chunks: list[bytes] = []
-        collected = 0
-        truncated = False
-
-        def on_chunk(chunk: memoryview) -> bool:
-            nonlocal collected, truncated
-            remaining = max_bytes - collected
-            if remaining <= 0:
-                truncated = True
-                return False
-            if len(chunk) >= remaining:
-                chunks.append(bytes(chunk[:remaining]))
-                collected += remaining
-                truncated = True
-                return False
-            chunks.append(bytes(chunk))
-            collected += len(chunk)
-            return True
-
         try:
-            archive.stream_entry(entry, on_chunk)
-        except BigArchiveError as exc:
-            if not truncated:
-                raise_translated_archive_error(exc, f"preview '{entry_name}'")
+            data = archive.read_entry(entry, max_bytes=max_bytes)
         except Exception as exc:
             raise_translated_archive_error(exc, f"preview '{entry_name}'")
 
         return PreviewPayload(
-            data=b"".join(chunks),
+            data=data,
             total_size=entry.size,
-            truncated=True,
+            truncated=entry.size > max_bytes,
         )
 
     def find_overwrites(
@@ -512,8 +476,9 @@ class BigArchiveSession:
             If `progress_callback` returns ``False``.
         ArchiveSecurityError
             If extraction triggers `lotm` Zip-Slip, ADS, symlink, or Zip-Bomb guards.
-        ArchiveNotFoundError
-            If `create_directories` is ``False`` and `output_dir` does not exist.
+        ArchiveValidationError
+            If `output_dir` is not a directory or is missing when
+            `create_directories` is ``False``.
         ArchiveIOError
             If the archive is closed or disk writes fail.
         """

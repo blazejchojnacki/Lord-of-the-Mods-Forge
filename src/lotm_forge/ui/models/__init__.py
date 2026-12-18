@@ -24,8 +24,28 @@ from .diff_table_model import (
     DiffTableModel,
     format_signed_byte_delta,
 )
+from .ini_ast_model import (
+    INI_NODE_MIME_TYPE,
+    NODE_KIND_ROLE,
+    NODE_PATH_ROLE,
+    IniAstColumn,
+    IniAstFilterProxyModel,
+    IniAstModel,
+)
+from .str_table_model import (
+    STR_DUPLICATE_ROLE,
+    STR_SNAPSHOT_ROLE,
+    StrColumn,
+    StrFilterProxyModel,
+    StrTableModel,
+)
 
 __all__ = [
+    "INI_NODE_MIME_TYPE",
+    "NODE_KIND_ROLE",
+    "NODE_PATH_ROLE",
+    "STR_DUPLICATE_ROLE",
+    "STR_SNAPSHOT_ROLE",
     "ArchiveColumn",
     "ArchiveDataRole",
     "ArchiveFilterProxyModel",
@@ -34,6 +54,12 @@ __all__ = [
     "DiffDataRole",
     "DiffFilterProxyModel",
     "DiffTableModel",
+    "IniAstColumn",
+    "IniAstFilterProxyModel",
+    "IniAstModel",
+    "StrColumn",
+    "StrFilterProxyModel",
+    "StrTableModel",
     "format_byte_size",
     "format_node_type",
     "format_signed_byte_delta",

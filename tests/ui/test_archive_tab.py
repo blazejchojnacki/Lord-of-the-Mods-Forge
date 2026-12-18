@@ -32,7 +32,7 @@ from lotm_forge.ui.models.archive_tree_model import ArchiveColumn
 from lotm_forge.ui.views.archive_tab import ArchiveTab
 from lotm_forge.ui.views.previews import (
     HexPreviewWidget,
-    TextPreviewWidget,
+    IniPreviewWidget,
     create_default_preview_registry,
 )
 from lotm_forge.workers.archive_jobs import ReadPreviewResult
@@ -165,16 +165,16 @@ def test_archive_tab_initial_state_and_preview_switching(qtbot: QtBot) -> None:
         _select_index(tab, solo_idx)
         assert "1 file —" in tab.placeholder_text
 
-        # Select a text file (.ini) -> TextPreviewWidget loads asynchronously.
+        # Select an INI file -> IniPreviewWidget loads asynchronously.
         weapon_idx = _find_proxy_index(tab, "weapon.ini")
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
             _select_index(tab, weapon_idx)
 
         viewer = tab.active_preview_widget
-        assert isinstance(viewer, TextPreviewWidget)
+        assert isinstance(viewer, IniPreviewWidget)
         assert "Damage = 50" in viewer.preview_text
 
-        # Selecting a second .ini reuses the cached TextPreviewWidget instance.
+        # Selecting a second .ini reuses the cached IniPreviewWidget instance.
         armor_idx = _find_proxy_index(tab, "armor.ini")
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
             _select_index(tab, armor_idx)
@@ -318,30 +318,59 @@ def test_archive_tab_context_menus_and_clipboard(
     try:
         extract_targets: list[TreeNode] = []
         extract_all_calls: list[bool] = []
+        open_editor_targets: list[object] = []
         messages: list[str] = []
         tab.extract_requested.connect(extract_targets.append)
         tab.extract_all_requested.connect(lambda: extract_all_calls.append(True))
+        tab.open_in_editor_requested.connect(open_editor_targets.append)
         tab.status_message.connect(messages.append)
 
-        # File context menu.
+        # File context menu on editable .ini leaf includes "Open in Editor...".
         weapon_idx = _find_proxy_index(tab, "weapon.ini")
         weapon_node = tab.proxy_model.source_node_from_proxy_index(weapon_idx)
         assert weapon_node is not None
         file_menu = tab.build_context_menu(weapon_node)
         file_actions = {a.text(): a for a in file_menu.actions() if not a.isSeparator()}
         assert set(file_actions) == {
+            "Open in Editor...",
             "Extract File...",
             "Copy Virtual Path",
             "Extract All...",
         }
+        file_actions["Open in Editor..."].trigger()
         file_actions["Extract File..."].trigger()
         file_actions["Copy Virtual Path"].trigger()
         file_actions["Extract All..."].trigger()
 
+        assert open_editor_targets == [weapon_node.entry]
         assert extract_targets == [weapon_node]
         assert extract_all_calls == [True]
         assert QGuiApplication.clipboard().text() == "data\\ini\\weapon.ini"
         assert any("Copied path: data\\ini\\weapon.ini" in msg for msg in messages)
+
+        # Binary leaf omits "Open in Editor...".
+        model_idx = _find_proxy_index(tab, "hero.w3d")
+        model_node = tab.proxy_model.source_node_from_proxy_index(model_idx)
+        assert model_node is not None
+        bin_menu = tab.build_context_menu(model_node)
+        bin_labels = {a.text() for a in bin_menu.actions() if not a.isSeparator()}
+        assert "Open in Editor..." not in bin_labels
+
+        # Staged changes bar toggles visibility and emits export/discard signals.
+        export_clicks: list[bool] = []
+        discard_clicks: list[bool] = []
+        tab.export_staged_requested.connect(lambda: export_clicks.append(True))
+        tab.discard_staged_requested.connect(lambda: discard_clicks.append(True))
+        assert tab.staged_bar_visible is False
+        tab.update_staged_summary(2, 2048)
+        assert tab.staged_bar_visible is True
+        assert "Staged Changes (2)" in tab.staged_summary_text
+        tab._export_staged_btn.click()
+        tab._discard_staged_btn.click()
+        assert export_clicks == [True]
+        assert discard_clicks == [True]
+        tab.update_staged_summary(0, 0)
+        assert tab.staged_bar_visible is False
 
         # Folder context menu.
         data_idx = _find_proxy_index(tab, "data")

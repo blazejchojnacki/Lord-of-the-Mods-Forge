@@ -11,7 +11,43 @@ from __future__ import annotations
 
 from typing import NoReturn
 
-from lotm.big import BigArchiveError, BigFormatError, BigSecurityError
+from lotm.big import (
+    BigArchiveError,
+    BigCancelledError,
+    BigEntryNotFoundError,
+    BigFormatError,
+    BigSecurityError,
+)
+from lotm.ini import (
+    IniAmbiguousMatchError,
+)
+from lotm.ini import (
+    IniError as LotmIniError,
+)
+from lotm.ini import (
+    IniIoError as LotmIniIoError,
+)
+from lotm.ini import (
+    IniParseError as LotmIniParseError,
+)
+from lotm.ini import (
+    IniSecurityError as LotmIniSecurityError,
+)
+from lotm.strings import (
+    StrAmbiguousMatchError,
+)
+from lotm.strings import (
+    StrError as LotmStrError,
+)
+from lotm.strings import (
+    StrIoError as LotmStrIoError,
+)
+from lotm.strings import (
+    StrParseError as LotmStrParseError,
+)
+from lotm.strings import (
+    StrSecurityError as LotmStrSecurityError,
+)
 
 
 class ForgeError(Exception):
@@ -88,6 +124,71 @@ class SettingsError(ForgeError):
     """Raised when user application settings cannot be read or persisted."""
 
 
+class IniError(ForgeError):
+    """Base exception for SAGE INI/INC document operations."""
+
+
+class IniParseForgeError(IniError):
+    """
+    Raised when an INI/INC document violates syntax or structural rules.
+
+    Parameters
+    ----------
+    user_message : str
+        Clear, actionable summary suitable for display in UI dialogs.
+    detail : str, default=""
+        Optional technical diagnostic detail.
+    line : int | None, default=None
+        Optional 1-based line number associated with the parse error.
+    column : int | None, default=None
+        Optional 1-based column number associated with the parse error.
+    """
+
+    def __init__(
+        self,
+        user_message: str,
+        detail: str = "",
+        *,
+        line: int | None = None,
+        column: int | None = None,
+    ) -> None:
+        self.line = line
+        self.column = column
+        super().__init__(user_message, detail)
+
+
+class IniSecurityForgeError(IniError):
+    """Raised when an INI/INC input exceeds size, depth, or chroot limits."""
+
+
+class IniIOError(IniError):
+    """Raised when an INI/INC file cannot be read or written."""
+
+
+class IniValidationError(IniError):
+    """Raised when an INI/INC operation receives invalid arguments or paths."""
+
+
+class StrDocumentError(ForgeError):
+    """Base exception for SAGE `.str` localization document operations."""
+
+
+class StrParseForgeError(StrDocumentError):
+    """Raised when a `.str` localization document fails strict parsing."""
+
+
+class StrSecurityForgeError(StrDocumentError):
+    """Raised when a `.str` input exceeds file size or SAGE buffer limits."""
+
+
+class StrIOError(StrDocumentError):
+    """Raised when a `.str` file cannot be read or written."""
+
+
+class StrValidationError(StrDocumentError):
+    """Raised when a `.str` operation receives invalid keys, rows, or values."""
+
+
 def raise_translated_archive_error(
     exc: Exception,
     operation: str,
@@ -110,13 +211,15 @@ def raise_translated_archive_error(
     Raises
     ------
     OperationCancelledError
-        If `was_cancelled` is ``True`` and `exc` is a `BigArchiveError`.
+        If `exc` is a `BigCancelledError`, or `was_cancelled` is ``True`` and `exc`
+        is a `BigArchiveError`.
     ArchiveSecurityError
         If `exc` is a `BigSecurityError`.
     ArchiveFormatError
         If `exc` is a `BigFormatError`.
     ArchiveNotFoundError
-        If `exc` is `FileNotFoundError`, `NotADirectoryError`, or `KeyError`.
+        If `exc` is `BigEntryNotFoundError`, `FileNotFoundError`,
+        `NotADirectoryError`, or `KeyError`.
     ArchiveValidationError
         If `exc` is `ValueError`.
     ArchiveIOError
@@ -128,7 +231,9 @@ def raise_translated_archive_error(
 
     if isinstance(exc, ForgeError):
         raise exc
-    if was_cancelled and isinstance(exc, BigArchiveError):
+    if isinstance(exc, BigCancelledError) or (
+        was_cancelled and isinstance(exc, BigArchiveError)
+    ):
         raise OperationCancelledError(f"Cancelled {operation}.", detail) from exc
     if isinstance(exc, BigSecurityError):
         raise ArchiveSecurityError(
@@ -140,7 +245,10 @@ def raise_translated_archive_error(
             f"Invalid or unsupported BIG4 format while trying to {operation}.",
             detail,
         ) from exc
-    if isinstance(exc, (FileNotFoundError, NotADirectoryError, KeyError)):
+    if isinstance(
+        exc,
+        (BigEntryNotFoundError, FileNotFoundError, NotADirectoryError, KeyError),
+    ):
         raise ArchiveNotFoundError(
             "Required path or archive entry was not found while trying to "
             f"{operation}.",
@@ -163,6 +271,146 @@ def raise_translated_archive_error(
     ) from exc
 
 
+def raise_translated_ini_error(exc: Exception, operation: str) -> NoReturn:
+    """
+    Translate a native `lotm.ini` or standard library exception into `IniError`.
+
+    Parameters
+    ----------
+    exc : Exception
+        Original exception caught at the `lotm.ini` boundary.
+    operation : str
+        Short imperative description of the failing operation.
+
+    Raises
+    ------
+    IniSecurityForgeError
+        If `exc` is a `lotm.ini.IniSecurityError`.
+    IniParseForgeError
+        If `exc` is a `lotm.ini.IniParseError`.
+    IniIOError
+        If `exc` is `lotm.ini.IniIoError`, `FileNotFoundError`,
+        `NotADirectoryError`, or `OSError`.
+    IniValidationError
+        If `exc` is `lotm.ini.IniAmbiguousMatchError` or `ValueError`.
+    IniError
+        Fallback for other `lotm.ini.IniError` or unexpected exceptions.
+    """
+    detail = str(exc)
+
+    if isinstance(exc, ForgeError):
+        raise exc
+    if isinstance(exc, LotmIniSecurityError):
+        raise IniSecurityForgeError(
+            f"Security limit blocked {operation}.",
+            detail,
+        ) from exc
+    if isinstance(exc, LotmIniParseError):
+        raw_line = getattr(exc, "line", None)
+        raw_col = getattr(exc, "column", None)
+        line = raw_line if isinstance(raw_line, int) else None
+        column = raw_col if isinstance(raw_col, int) else None
+        raise IniParseForgeError(
+            f"Failed to parse INI/INC while trying to {operation}.",
+            detail,
+            line=line,
+            column=column,
+        ) from exc
+    if isinstance(
+        exc, (LotmIniIoError, FileNotFoundError, NotADirectoryError, OSError)
+    ):
+        raise IniIOError(
+            f"I/O failure while trying to {operation}.",
+            detail,
+        ) from exc
+    if isinstance(exc, IniAmbiguousMatchError):
+        raise IniValidationError(
+            f"Invalid INI/INC input while trying to {operation}.",
+            detail,
+        ) from exc
+    if isinstance(exc, LotmIniError):
+        raise IniError(
+            f"INI/INC error while trying to {operation}.",
+            detail,
+        ) from exc
+    if isinstance(exc, ValueError):
+        raise IniValidationError(
+            f"Invalid INI/INC input while trying to {operation}.",
+            detail,
+        ) from exc
+    raise IniError(
+        f"Unexpected error while trying to {operation}.",
+        detail,
+    ) from exc
+
+
+def raise_translated_str_error(exc: Exception, operation: str) -> NoReturn:
+    """
+    Translate a native `lotm.strings` or stdlib exception into `StrDocumentError`.
+
+    Parameters
+    ----------
+    exc : Exception
+        Original exception caught at the `lotm.strings` boundary.
+    operation : str
+        Short imperative description of the failing operation.
+
+    Raises
+    ------
+    StrSecurityForgeError
+        If `exc` is a `lotm.strings.StrSecurityError`.
+    StrParseForgeError
+        If `exc` is a `lotm.strings.StrParseError`.
+    StrIOError
+        If `exc` is `lotm.strings.StrIoError`, `FileNotFoundError`,
+        `NotADirectoryError`, or `OSError`.
+    StrValidationError
+        If `exc` is `lotm.strings.StrAmbiguousMatchError` or `ValueError`.
+    StrDocumentError
+        Fallback for other `lotm.strings.StrError` or unexpected exceptions.
+    """
+    detail = str(exc)
+
+    if isinstance(exc, ForgeError):
+        raise exc
+    if isinstance(exc, LotmStrSecurityError):
+        raise StrSecurityForgeError(
+            f"Security limit blocked {operation}.",
+            detail,
+        ) from exc
+    if isinstance(exc, LotmStrParseError):
+        raise StrParseForgeError(
+            f"Failed to parse STR while trying to {operation}.",
+            detail,
+        ) from exc
+    if isinstance(
+        exc, (LotmStrIoError, FileNotFoundError, NotADirectoryError, OSError)
+    ):
+        raise StrIOError(
+            f"I/O failure while trying to {operation}.",
+            detail,
+        ) from exc
+    if isinstance(exc, StrAmbiguousMatchError):
+        raise StrValidationError(
+            f"Invalid STR input while trying to {operation}.",
+            detail,
+        ) from exc
+    if isinstance(exc, LotmStrError):
+        raise StrDocumentError(
+            f"STR error while trying to {operation}.",
+            detail,
+        ) from exc
+    if isinstance(exc, ValueError):
+        raise StrValidationError(
+            f"Invalid STR input while trying to {operation}.",
+            detail,
+        ) from exc
+    raise StrDocumentError(
+        f"Unexpected error while trying to {operation}.",
+        detail,
+    ) from exc
+
+
 __all__ = [
     "ArchiveError",
     "ArchiveFormatError",
@@ -171,7 +419,19 @@ __all__ = [
     "ArchiveSecurityError",
     "ArchiveValidationError",
     "ForgeError",
+    "IniError",
+    "IniIOError",
+    "IniParseForgeError",
+    "IniSecurityForgeError",
+    "IniValidationError",
     "OperationCancelledError",
     "SettingsError",
+    "StrDocumentError",
+    "StrIOError",
+    "StrParseForgeError",
+    "StrSecurityForgeError",
+    "StrValidationError",
     "raise_translated_archive_error",
+    "raise_translated_ini_error",
+    "raise_translated_str_error",
 ]

@@ -1,6 +1,6 @@
 """
 @file tests/core/test_diff.py
-@brief Unit and lotm 0.7.0 contract tests for BigDiffService, compare_archives,
+@brief Unit and lotm 0.8.0 contract tests for BigDiffService, compare_archives,
        and create_delta_patch.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
@@ -94,8 +94,19 @@ def test_compare_archives_and_create_delta_patch_contract(tmp_path: Path) -> Non
     base, target = _make_diff_pair(tmp_path)
     service = BigDiffService()
 
-    summary, base_sess, target_sess = service.compare(base, target)
+    compare_events: list[ProgressInfo] = []
+
+    def record_compare(info: ProgressInfo) -> bool:
+        compare_events.append(info)
+        return True
+
+    summary, base_sess, target_sess = service.compare(
+        base,
+        target,
+        progress_callback=record_compare,
+    )
     try:
+        assert len(compare_events) > 0
         assert summary.base_path == base.resolve()
         assert summary.target_path == target.resolve()
         assert summary.filter_pattern == ""
@@ -116,13 +127,29 @@ def test_compare_archives_and_create_delta_patch_contract(tmp_path: Path) -> Non
         assert weapon.base_size == len(b"Damage = 10\n")
         assert weapon.target_size == len(b"Damage = 999\n" * 4)
         assert weapon.size_delta == len(b"Damage = 999\n" * 4) - len(b"Damage = 10\n")
+        assert weapon.base_offset is not None
+        assert weapon.target_offset is not None
 
         assert by_name["data\\added.txt"].status == DiffStatus.ADDED
         assert by_name["data\\removed.txt"].status == DiffStatus.REMOVED
-        assert by_name["data\\ini\\same.ini"].status == DiffStatus.UNCHANGED
+        same = by_name["data\\ini\\same.ini"]
+        assert same.status == DiffStatus.UNCHANGED
+        assert same.base_offset is not None
+        assert same.target_offset is not None
+        # Target has data/added.txt before data/ini/same.ini vs removed.txt at the end,
+        # so base and target offsets differ even for identical payloads.
+        assert same.base_offset != same.target_offset
     finally:
         base_sess.close()
         target_sess.close()
+
+    # Cooperative cancellation during compare_archives aborts and closes both sessions.
+    with pytest.raises(OperationCancelledError):
+        compare_archives(
+            base,
+            target,
+            progress_callback=lambda _info: False,
+        )
 
     # Filtered comparison restricts evaluated scope.
     filtered_summary, f_base, f_target = compare_archives(

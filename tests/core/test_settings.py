@@ -17,6 +17,11 @@ import pytest
 
 from lotm_forge import APP_SHORT_NAME
 from lotm_forge.core.errors import SettingsError
+from lotm_forge.core.format_options import (
+    FormatPreset,
+    IniFormatOptionsSpec,
+    StrFormatOptionsSpec,
+)
 from lotm_forge.core.settings import (
     DEFAULT_PREVIEW_MAX_HEX_BYTES,
     DEFAULT_PREVIEW_MAX_TEXT_BYTES,
@@ -95,6 +100,27 @@ def test_recent_overlays_add_deduplicate_cap_and_remove(tmp_path: Path) -> None:
     assert len(settings.recent_overlays) == MAX_RECENT_FILES - 1
 
 
+def test_recent_config_files_add_deduplicate_cap_and_remove(tmp_path: Path) -> None:
+    settings = AppSettings()
+    for idx in range(MAX_RECENT_FILES + 2):
+        settings.add_recent_config_file(tmp_path / f"cfg_{idx}.ini")
+
+    assert len(settings.recent_config_files) == MAX_RECENT_FILES
+    assert settings.recent_config_files[0] == str(
+        tmp_path / f"cfg_{MAX_RECENT_FILES + 1}.ini"
+    )
+
+    reopened = tmp_path / f"CFG_{MAX_RECENT_FILES}.INI"
+    settings.add_recent_config_file(reopened)
+    assert len(settings.recent_config_files) == MAX_RECENT_FILES
+    assert settings.recent_config_files[0] == str(reopened)
+
+    settings.remove_recent_config_file(tmp_path / f"cfg_{MAX_RECENT_FILES}.ini")
+    assert len(settings.recent_config_files) == MAX_RECENT_FILES - 1
+    settings.remove_recent_config_file(tmp_path / "absent.str")
+    assert len(settings.recent_config_files) == MAX_RECENT_FILES - 1
+
+
 def test_settings_store_missing_file_returns_defaults(tmp_path: Path) -> None:
     store = SettingsStore(tmp_path / "settings.json")
     assert store.config_path == tmp_path / "settings.json"
@@ -123,6 +149,15 @@ def test_settings_store_roundtrip_and_no_leftover_temp_files(tmp_path: Path) -> 
         preview_max_hex_bytes=1_024,
         confirm_exit_with_active_jobs=False,
         safe_extraction=False,
+        recent_config_files=[
+            str(tmp_path / "gamedata.ini"),
+            str(tmp_path / "lotr.str"),
+        ],
+        last_config_open_dir=str(tmp_path / "ini"),
+        last_config_save_dir=str(tmp_path / "out_ini"),
+        ini_format_preset=FormatPreset.CANONICAL.value,
+        ini_format_options=IniFormatOptionsSpec.canonical(indent="\t"),
+        str_format_options=StrFormatOptionsSpec.canonical(indent="\t"),
     )
 
     store.save(original)
@@ -171,6 +206,21 @@ def test_settings_store_coerces_invalid_field_values(tmp_path: Path) -> None:
         "preview_max_hex_bytes": True,
         "confirm_exit_with_active_jobs": "false",
         "safe_extraction": "no",
+        "recent_config_files": [
+            "C:\\mods\\a.ini",
+            "c:\\mods\\A.INI",
+            "",
+            123,
+            *[f"C:\\mods\\c{i}.ini" for i in range(MAX_RECENT_FILES + 2)],
+        ],
+        "last_config_open_dir": 11,
+        "last_config_save_dir": False,
+        "ini_format_preset": "unknown-preset",
+        "ini_format_options": {
+            "indent": "invalid-indent",
+            "enforce_equals": "yes",
+        },
+        "str_format_options": "not-a-dict",
     }
     config_path.write_text(json.dumps(payload), encoding="utf-8")
 
@@ -178,6 +228,17 @@ def test_settings_store_coerces_invalid_field_values(tmp_path: Path) -> None:
     assert len(loaded.recent_files) == MAX_RECENT_FILES
     assert loaded.recent_files[0] == "C:\\mods\\a.big"
     assert loaded.recent_overlays == ["C:\\game\\mod"]
+    assert len(loaded.recent_config_files) == MAX_RECENT_FILES
+    assert loaded.recent_config_files[0] == "C:\\mods\\a.ini"
+    assert loaded.last_config_open_dir == ""
+    assert loaded.last_config_save_dir == ""
+    assert loaded.ini_format_preset == FormatPreset.PRESERVE.value
+    assert IniFormatOptionsSpec.from_dict(loaded.ini_format_options) == (
+        IniFormatOptionsSpec()
+    )
+    assert StrFormatOptionsSpec.from_dict(loaded.str_format_options) == (
+        StrFormatOptionsSpec()
+    )
     assert loaded.last_open_dir == ""
     assert loaded.last_overlay_dir == ""
     assert loaded.last_diff_dir == ""

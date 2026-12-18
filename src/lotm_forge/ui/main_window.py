@@ -12,11 +12,19 @@ from __future__ import annotations
 
 import logging
 import os
+import uuid
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QMimeData, Qt, QUrl, Slot
+from PySide6.QtCore import (
+    QByteArray,
+    QMimeData,
+    Qt,
+    QTimer,
+    QUrl,
+    Slot,
+)
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -24,6 +32,7 @@ from PySide6.QtGui import (
     QDragEnterEvent,
     QDropEvent,
     QKeySequence,
+    QUndoGroup,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -40,8 +49,14 @@ from PySide6.QtWidgets import (
 from lotm_forge import APP_NAME, __version__
 from lotm_forge.core import LOTM_VERSION
 from lotm_forge.core.errors import ForgeError, SettingsError
+from lotm_forge.core.overlay import BigOverlaySession
 from lotm_forge.core.paths import normalize_path_key
-from lotm_forge.core.session import ArchiveSessionProtocol
+from lotm_forge.core.pipeline import ArchiveOrigin
+from lotm_forge.core.session import (
+    ArchiveEntryInfo,
+    ArchiveSessionProtocol,
+    BigArchiveSession,
+)
 from lotm_forge.core.settings import AppSettings, SettingsStore, get_logs_dir
 from lotm_forge.core.tree_builder import TreeNode
 from lotm_forge.core.write_guard import WritePathGuard
@@ -55,18 +70,27 @@ from lotm_forge.workers.diff_jobs import (
     CompareCallable,
     PatchCallable,
 )
+from lotm_forge.workers.ini_jobs import ExportStagedPatchCallable
 from lotm_forge.workers.job_manager import JobCategory, JobHandle, JobManager
 from lotm_forge.workers.overlay_jobs import OpenOverlayResult, OverlayFactory
 
 from .controllers.archive_controller import ArchiveController
 from .controllers.diff_controller import DiffController
+from .controllers.editor_controller import (
+    EDITABLE_CONFIG_EXTENSIONS,
+    EditorController,
+    EditorTab,
+)
 from .controllers.overlay_controller import OverlayController
+from .dialogs.format_options_dialog import FormatOptionsDialog, FormatOptionsResult
 from .dialogs.preferences_dialog import PreferencesDialog, PreferencesResult
 from .views.archive_tab import ArchiveTab
 from .views.diff_tab import DiffTab
+from .views.ini_editor_tab import IniEditorTab
 from .views.overlay_tab import OverlayTab
 from .views.preview_registry import PreviewRegistry
 from .views.previews import create_default_preview_registry
+from .views.str_editor_tab import StrEditorTab
 from .widgets.job_status_strip import JobStatusStrip
 from .widgets.output_log_dock import OutputLogDock
 from .widgets.tasks_dock import TasksDock
@@ -76,6 +100,7 @@ logger = logging.getLogger("lotm_forge.ui.main_window")
 
 _DEFAULT_WINDOW_WIDTH = 1280
 _DEFAULT_WINDOW_HEIGHT = 800
+_WORKSPACE_TAB_TYPES = (ArchiveTab, DiffTab, IniEditorTab, StrEditorTab)
 
 
 def _directory_has_big_files(folder: Path) -> bool:
@@ -91,26 +116,33 @@ def _directory_has_big_files(folder: Path) -> bool:
         return False
 
 
-def _extract_drop_targets(mime_data: QMimeData) -> tuple[list[Path], list[Path]]:
-    """Return ``(big_files, overlay_dirs)`` from a local drag-and-drop payload."""
+def _extract_drop_targets(
+    mime_data: QMimeData,
+) -> tuple[list[Path], list[Path], list[Path]]:
+    """Return ``(big_files, overlay_dirs, config_files)`` from a drop payload."""
     if not mime_data.hasUrls():
-        return [], []
+        return [], [], []
     big_files: list[Path] = []
     overlay_dirs: list[Path] = []
+    config_files: list[Path] = []
     for url in mime_data.urls():
         if not url.isLocalFile():
             continue
         candidate = Path(url.toLocalFile())
         if _directory_has_big_files(candidate):
             overlay_dirs.append(candidate)
-        elif candidate.suffix.lower() == ".big" and not candidate.is_dir():
-            big_files.append(candidate)
-    return big_files, overlay_dirs
+        elif not candidate.is_dir():
+            suffix = candidate.suffix.lower()
+            if suffix == ".big":
+                big_files.append(candidate)
+            elif suffix in EDITABLE_CONFIG_EXTENSIONS:
+                config_files.append(candidate)
+    return big_files, overlay_dirs, config_files
 
 
 def _extract_big_urls(mime_data: QMimeData) -> list[Path]:
     """Return local `.big` file paths present in a drag-and-drop payload."""
-    big_files, _overlay_dirs = _extract_drop_targets(mime_data)
+    big_files, _overlay_dirs, _config_files = _extract_drop_targets(mime_data)
     return big_files
 
 
@@ -139,6 +171,8 @@ class MainWindow(QMainWindow):
         Optional comparison callable forwarded to `DiffController`.
     patch_fn : PatchCallable | None, default=None
         Optional patch export callable forwarded to `DiffController`.
+    export_staged_fn : ExportStagedPatchCallable | None, default=None
+        Optional staged export callable forwarded to `EditorController`.
     theme_applier : Callable[[str], None] | None, default=None
         Optional callback applying live theme updates; defaults to updating the
         running `QApplication` style and Win32 title bar.
@@ -158,6 +192,7 @@ class MainWindow(QMainWindow):
         overlay_factory: OverlayFactory | None = None,
         compare_fn: CompareCallable | None = None,
         patch_fn: PatchCallable | None = None,
+        export_staged_fn: ExportStagedPatchCallable | None = None,
         theme_applier: Callable[[str], None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
@@ -180,6 +215,7 @@ class MainWindow(QMainWindow):
         )
         self._write_guard = write_guard if write_guard is not None else WritePathGuard()
         self._theme_applier = theme_applier
+        self._undo_group = QUndoGroup(self)
         self._controller = ArchiveController(
             self._job_manager,
             self._settings,
@@ -206,12 +242,24 @@ class MainWindow(QMainWindow):
             patch_fn=patch_fn,
             parent=self,
         )
+        self._editor_controller = EditorController(
+            self._settings,
+            self._job_manager,
+            self._write_guard,
+            parent_widget=self,
+            export_fn=export_staged_fn,
+            parent=self,
+        )
         self._tabs_by_key: dict[str, ArchiveTab] = {}
+        self._workspace_id_by_tab: dict[int, str] = {}
+        self._workspace_tab_by_id: dict[str, ArchiveTab] = {}
         self._tab_leases: dict[int, tuple[str, ...]] = {}
         self._closing_leases: list[
             tuple[tuple[str, ...], tuple[ArchiveSessionProtocol, ...]]
         ] = []
         self._is_closing = False
+        self._pending_window_close = False
+        self._window_close_discarded_editors: set[int] = set()
 
         self.setWindowTitle(APP_NAME)
         self.resize(_DEFAULT_WINDOW_WIDTH, _DEFAULT_WINDOW_HEIGHT)
@@ -260,6 +308,16 @@ class MainWindow(QMainWindow):
         return self._diff_controller
 
     @property
+    def editor_controller(self) -> EditorController:
+        """Workflow controller orchestrating INI/INC/STR editors and staging."""
+        return self._editor_controller
+
+    @property
+    def undo_group(self) -> QUndoGroup:
+        """Shared `QUndoGroup` synchronized with open editor tabs."""
+        return self._undo_group
+
+    @property
     def tab_widget(self) -> QTabWidget:
         """Central multi-archive `QTabWidget`."""
         return self._tab_widget
@@ -281,6 +339,12 @@ class MainWindow(QMainWindow):
         """Currently active `DiffTab`, or ``None`` if another tab is active."""
         widget = self._tab_widget.currentWidget()
         return widget if isinstance(widget, DiffTab) else None
+
+    @property
+    def current_editor_tab(self) -> EditorTab | None:
+        """Currently active `IniEditorTab` or `StrEditorTab`, or ``None``."""
+        widget = self._tab_widget.currentWidget()
+        return widget if isinstance(widget, (IniEditorTab, StrEditorTab)) else None
 
     @property
     def welcome_view(self) -> WelcomeView:
@@ -328,6 +392,11 @@ class MainWindow(QMainWindow):
         return self._recent_menu
 
     @property
+    def recent_configs_menu(self) -> QMenu:
+        """File -> Open Recent Config submenu."""
+        return self._recent_configs_menu
+
+    @property
     def recent_overlays_menu(self) -> QMenu:
         """File -> Open Recent Overlay submenu."""
         return self._recent_overlays_menu
@@ -336,6 +405,41 @@ class MainWindow(QMainWindow):
     def main_toolbar(self) -> QToolBar:
         """Primary application `QToolBar`."""
         return self._main_toolbar
+
+    @property
+    def open_config_action(self) -> QAction:
+        """Action opening a standalone `.ini`, `.inc`, or `.str` file."""
+        return self._open_config_action
+
+    @property
+    def save_action(self) -> QAction:
+        """Action saving a disk document or staging an archive/overlay document."""
+        return self._save_action
+
+    @property
+    def save_copy_as_action(self) -> QAction:
+        """Action saving a copy of the active editor document to disk."""
+        return self._save_copy_as_action
+
+    @property
+    def undo_action(self) -> QAction:
+        """`QUndoGroup`-synchronized Undo action."""
+        return self._undo_action
+
+    @property
+    def redo_action(self) -> QAction:
+        """`QUndoGroup`-synchronized Redo action."""
+        return self._redo_action
+
+    @property
+    def revert_action(self) -> QAction:
+        """Action reverting the active editor tab to its original bytes."""
+        return self._revert_action
+
+    @property
+    def format_document_action(self) -> QAction:
+        """Action formatting the active editor document via current options."""
+        return self._format_document_action
 
     @property
     def preferences_action(self) -> QAction:
@@ -390,6 +494,29 @@ class MainWindow(QMainWindow):
     def append_log(self, message: str, level: str = "INFO") -> None:
         """Append a timestamped message line to the Output/Log dock."""
         self._log_dock.append_log(message, level=level)
+
+    def workspace_id_for_tab(self, tab: ArchiveTab) -> str | None:
+        """Return the internal workspace identifier registered for `tab`."""
+        return self._workspace_id_by_tab.get(id(tab))
+
+    def open_config_file(
+        self,
+        file_path: str | os.PathLike[str],
+    ) -> JobHandle | None:
+        """
+        Open a standalone `.ini`, `.inc`, or `.str` file on a background worker.
+
+        Parameters
+        ----------
+        file_path : str | os.PathLike[str]
+            Path to the config or localization file to open.
+
+        Returns
+        -------
+        JobHandle | None
+            Submitted open job handle, or ``None`` if already open/loading.
+        """
+        return self._editor_controller.open_disk_file(file_path)
 
     def open_archive(self, file_path: str | os.PathLike[str]) -> JobHandle | None:
         """
@@ -469,7 +596,7 @@ class MainWindow(QMainWindow):
             open_after_pack=open_after_pack,
         )
 
-    def close_tab_at(self, index: int) -> bool:
+    def close_tab_at(self, index: int, *, force: bool = False) -> bool:
         """
         Close the workspace tab at `index` and safely release all session handles.
 
@@ -477,21 +604,96 @@ class MainWindow(QMainWindow):
         ----------
         index : int
             Zero-based tab index inside `tab_widget`.
+        force : bool, default=False
+            Skip dirty-editor and staged-changes prompts when ``True``.
 
         Returns
         -------
         bool
-            ``True`` if a tab was closed, ``False`` if `index` is out of range.
+            ``True`` if the tab was closed synchronously, ``False`` if `index` is
+            invalid, cancelled by the user, or deferred pending an async save/export.
         """
         widget = self._tab_widget.widget(index)
-        if not isinstance(widget, (ArchiveTab, DiffTab)):
+        if not isinstance(widget, _WORKSPACE_TAB_TYPES):
             return False
 
+        if not force:
+            if isinstance(widget, (IniEditorTab, StrEditorTab)) and widget.is_dirty:
+                self._tab_widget.setCurrentIndex(index)
+                choice = self._prompt_unsaved_editor(widget)
+                if choice == QMessageBox.StandardButton.Cancel:
+                    return False
+                if choice == QMessageBox.StandardButton.Save:
+                    if (
+                        isinstance(widget.origin, ArchiveOrigin)
+                        and not widget.is_detached
+                    ):
+                        if not self._editor_controller.save_or_stage(widget):
+                            return False
+                    else:
+
+                        def _finish_tab_close(
+                            saved: bool,
+                            target: EditorTab = widget,
+                        ) -> None:
+                            if not saved or self._is_closing:
+                                return
+                            idx = self._tab_widget.indexOf(target)
+                            if idx >= 0:
+                                self.close_tab_at(idx, force=True)
+
+                        self._editor_controller.save_or_stage(
+                            widget,
+                            on_complete=_finish_tab_close,
+                        )
+                        return False
+
+            if isinstance(widget, ArchiveTab):
+                ws_id = self._workspace_id_by_tab.get(id(widget))
+                staged_count = (
+                    self._editor_controller.staged_count(ws_id)
+                    if ws_id is not None
+                    else 0
+                )
+                if ws_id is not None and staged_count > 0:
+                    self._tab_widget.setCurrentIndex(index)
+                    choice = self._prompt_unexported_staged_workspace(
+                        widget.tab_title,
+                        staged_count,
+                    )
+                    if choice == QMessageBox.StandardButton.Cancel:
+                        return False
+                    if choice == QMessageBox.StandardButton.Save:
+                        self._export_staged_for_tab(widget)
+                        return False
+                    self._editor_controller.discard_staged(ws_id)
+
         widget.cancel_pending_work()
-        if isinstance(widget, ArchiveTab) and not isinstance(widget, OverlayTab):
-            key = self._lookup_tab_key(widget)
-            if key is not None:
-                self._tabs_by_key.pop(key, None)
+        if isinstance(widget, (IniEditorTab, StrEditorTab)):
+            stack = widget.undo_stack()
+            if stack is not None:
+                self._undo_group.removeStack(stack)
+            self._editor_controller.unregister_editor(widget)
+            if self._is_closing:
+                widget.release_resources()
+        elif isinstance(widget, ArchiveTab):
+            if not isinstance(widget, OverlayTab):
+                key = self._lookup_tab_key(widget)
+                if key is not None:
+                    self._tabs_by_key.pop(key, None)
+            ws_id = self._workspace_id_by_tab.pop(id(widget), None)
+            if ws_id is not None:
+                self._workspace_tab_by_id.pop(ws_id, None)
+                detached = self._editor_controller.detach_workspace_editors(
+                    ws_id,
+                    widget.tab_title,
+                )
+                self._editor_controller.remove_workspace_store(ws_id)
+                if detached > 0:
+                    self.append_log(
+                        f"Detached {detached} open editor tab(s) from closed "
+                        f"workspace '{widget.tab_title}' (Save Copy As mode).",
+                    )
 
         lease_ids = self._tab_leases.pop(id(widget), ())
         sessions = widget.owned_sessions()
@@ -525,23 +727,43 @@ class MainWindow(QMainWindow):
         self._update_tab_actions()
         return True
 
-    def close_all_tabs(self) -> None:
-        """Close every open archive tab safely."""
-        while self._tab_widget.count() > 0:
-            self.close_tab_at(self._tab_widget.count() - 1)
+    def close_all_tabs(self, *, force: bool = False) -> bool:
+        """
+        Close every open workspace tab safely.
+
+        Parameters
+        ----------
+        force : bool, default=False
+            Skip dirty-editor and staged-changes prompts when ``True``.
+
+        Returns
+        -------
+        bool
+            ``True`` when all tabs were closed, ``False`` if closing stopped early.
+        """
+        if force:
+            while self._tab_widget.count() > 0:
+                if not self.close_tab_at(self._tab_widget.count() - 1, force=True):
+                    return False
+            return True
+
+        for idx in range(self._tab_widget.count() - 1, -1, -1):
+            if not self.close_tab_at(idx, force=False):
+                return False
+        return True
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        """Accept drag gestures carrying local `.big` files or overlay folders."""
-        big_files, overlay_dirs = _extract_drop_targets(event.mimeData())
-        if big_files or overlay_dirs:
+        """Accept drag gestures carrying `.big` files, overlay folders, or configs."""
+        big_files, overlay_dirs, config_files = _extract_drop_targets(event.mimeData())
+        if big_files or overlay_dirs or config_files:
             event.acceptProposedAction()
             return
         event.ignore()
 
     def dropEvent(self, event: QDropEvent) -> None:
-        """Open dropped `.big` archives and overlay folders containing `.big` files."""
-        big_files, overlay_dirs = _extract_drop_targets(event.mimeData())
-        if not big_files and not overlay_dirs:
+        """Open dropped `.big` archives, overlay folders, and config files."""
+        big_files, overlay_dirs, config_files = _extract_drop_targets(event.mimeData())
+        if not big_files and not overlay_dirs and not config_files:
             event.ignore()
             return
         event.acceptProposedAction()
@@ -549,9 +771,82 @@ class MainWindow(QMainWindow):
             self.open_archive(path)
         for folder in overlay_dirs:
             self._overlay_controller.open_overlay_directory(folder)
+        for config_path in config_files:
+            self.open_config_file(config_path)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        """Confirm active-job exit if enabled, persist layout, and stop workers."""
+        """Confirm unsaved editors, staged exports, and active jobs before exit."""
+        # Step 1: Prompt for unsaved dirty editor tabs (Save/Stage / Discard / Cancel).
+        for idx in range(self._tab_widget.count()):
+            widget = self._tab_widget.widget(idx)
+            if (
+                not isinstance(widget, (IniEditorTab, StrEditorTab))
+                or not widget.is_dirty
+                or id(widget) in self._window_close_discarded_editors
+            ):
+                continue
+            self._tab_widget.setCurrentIndex(idx)
+            choice = self._prompt_unsaved_editor(widget)
+            if choice == QMessageBox.StandardButton.Cancel:
+                self._reset_pending_window_close()
+                event.ignore()
+                return
+            if choice == QMessageBox.StandardButton.Save:
+                if isinstance(widget.origin, ArchiveOrigin) and not widget.is_detached:
+                    if not self._editor_controller.save_or_stage(widget):
+                        self._reset_pending_window_close()
+                        event.ignore()
+                        return
+                else:
+                    self._pending_window_close = True
+                    event.ignore()
+
+                    def _resume_window_close(saved: bool) -> None:
+                        if not saved:
+                            self._reset_pending_window_close()
+                            return
+                        if self._pending_window_close and not self._is_closing:
+                            QTimer.singleShot(0, self._complete_deferred_window_close)
+
+                    started = self._editor_controller.save_or_stage(
+                        widget,
+                        on_complete=_resume_window_close,
+                    )
+                    if not started:
+                        self._reset_pending_window_close()
+                    return
+            else:
+                self._window_close_discarded_editors.add(id(widget))
+
+        # Step 2: Prompt for unexported staged workspace changes.
+        workspaces_to_discard: list[str] = []
+        for idx in range(self._tab_widget.count()):
+            widget = self._tab_widget.widget(idx)
+            if not isinstance(widget, ArchiveTab):
+                continue
+            ws_id = self._workspace_id_by_tab.get(id(widget))
+            if ws_id is None:
+                continue
+            staged_count = self._editor_controller.staged_count(ws_id)
+            if staged_count <= 0:
+                continue
+            self._tab_widget.setCurrentIndex(idx)
+            choice = self._prompt_unexported_staged_workspace(
+                widget.tab_title,
+                staged_count,
+            )
+            if choice == QMessageBox.StandardButton.Cancel:
+                self._reset_pending_window_close()
+                event.ignore()
+                return
+            if choice == QMessageBox.StandardButton.Save:
+                self._reset_pending_window_close()
+                event.ignore()
+                self._export_staged_for_tab(widget)
+                return
+            workspaces_to_discard.append(ws_id)
+
+        # Step 3: Prompt before cancelling active user background jobs.
         active_user_jobs = self._job_manager.active_job_count(
             category=JobCategory.USER,
         )
@@ -560,20 +855,142 @@ class MainWindow(QMainWindow):
             and active_user_jobs > 0
             and not self._confirm_exit_with_active_jobs(active_user_jobs)
         ):
+            self._reset_pending_window_close()
             event.ignore()
             return
+
+        # Step 4: Commit to closing.
+        self._reset_pending_window_close()
+        for ws_id in workspaces_to_discard:
+            self._editor_controller.discard_staged(ws_id)
 
         self._is_closing = True
         self._controller.mark_closing()
         self._overlay_controller.mark_closing()
         self._diff_controller.mark_closing()
+        self._editor_controller.mark_closing()
         self._capture_window_layout()
         self._save_settings()
-        self.close_all_tabs()
+        self.close_all_tabs(force=True)
         if self._owns_job_manager:
             self._job_manager.shutdown()
         self._release_closed_session_leases()
         super().closeEvent(event)
+
+    def _complete_deferred_window_close(self) -> None:
+        """Resume a deferred window close after the saving job finishes cleanup."""
+        if self._pending_window_close and not self._is_closing:
+            self.close()
+
+    def _reset_pending_window_close(self) -> None:
+        """Clear deferred window-close tracking state after cancel or completion."""
+        self._pending_window_close = False
+        self._window_close_discarded_editors.clear()
+
+    def _prompt_unsaved_editor(self, tab: EditorTab) -> QMessageBox.StandardButton:
+        """Prompt Save/Stage, Discard, or Cancel for a dirty editor tab."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Unsaved Changes")
+        clean_title = tab.tab_title.lstrip("*")
+        if tab.is_detached:
+            box.setText(
+                f"'{clean_title}' has unsaved changes and its source archive "
+                "was closed.",
+            )
+            save_label = "Save Copy As..."
+        elif isinstance(tab.origin, ArchiveOrigin):
+            box.setText(
+                f"'{clean_title}' has unstaged changes for "
+                f"'{tab.origin.source_label}'.",
+            )
+            save_label = "Stage Changes"
+        else:
+            box.setText(f"'{clean_title}' has unsaved changes.")
+            save_label = "Save"
+
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
+        )
+        box.setDefaultButton(QMessageBox.StandardButton.Save)
+        save_btn = box.button(QMessageBox.StandardButton.Save)
+        if save_btn is not None:
+            save_btn.setText(save_label)
+        return QMessageBox.StandardButton(box.exec())
+
+    def _prompt_unexported_staged_workspace(
+        self,
+        workspace_label: str,
+        staged_count: int,
+    ) -> QMessageBox.StandardButton:
+        """Prompt Export Patch..., Discard Staged, or Cancel for staged changes."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Unexported Staged Changes")
+        noun = "change" if staged_count == 1 else "changes"
+        box.setText(
+            f"Workspace '{workspace_label}' has {staged_count} unexported staged "
+            f"{noun}.\n\nExport a patch archive before closing, or discard them?",
+        )
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
+        )
+        box.setDefaultButton(QMessageBox.StandardButton.Save)
+        export_btn = box.button(QMessageBox.StandardButton.Save)
+        if export_btn is not None:
+            export_btn.setText("Export Patch...")
+        discard_btn = box.button(QMessageBox.StandardButton.Discard)
+        if discard_btn is not None:
+            discard_btn.setText("Discard Staged")
+        return QMessageBox.StandardButton(box.exec())
+
+    def _prompt_overlay_reload_staged(
+        self,
+        workspace_label: str,
+        staged_count: int,
+    ) -> QMessageBox.StandardButton:
+        """Prompt Keep, Discard Staged, or Cancel before reloading an overlay."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("Staged Changes in Overlay")
+        noun = "change" if staged_count == 1 else "changes"
+        box.setText(
+            f"Overlay '{workspace_label}' has {staged_count} staged {noun}.\n\n"
+            "Keep staged changes across reload, discard them, or cancel?",
+        )
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Yes
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
+        )
+        box.setDefaultButton(QMessageBox.StandardButton.Yes)
+        keep_btn = box.button(QMessageBox.StandardButton.Yes)
+        if keep_btn is not None:
+            keep_btn.setText("Keep Staged")
+        discard_btn = box.button(QMessageBox.StandardButton.Discard)
+        if discard_btn is not None:
+            discard_btn.setText("Discard Staged")
+        return QMessageBox.StandardButton(box.exec())
+
+    def _prompt_format_options(
+        self,
+        *,
+        initial_tab: int = 0,
+    ) -> FormatOptionsResult | None:
+        """Display `FormatOptionsDialog` and return accepted options if confirmed."""
+        dialog = FormatOptionsDialog(
+            self._settings.ini_format_options,
+            self._settings.str_format_options,
+            initial_tab=initial_tab,
+            parent=self,
+        )
+        if dialog.exec() == int(QDialog.DialogCode.Accepted):
+            return dialog.format_options_result()
+        return None
 
     def _lookup_tab_key(self, tab: ArchiveTab) -> str | None:
         """Find the normalized path key registered for `tab`."""
@@ -603,29 +1020,33 @@ class MainWindow(QMainWindow):
         return None
 
     def _apply_theme(self, theme: str) -> None:
-        """Apply a light or dark theme live to the application and title bar."""
+        """Apply a light or dark theme live to the application, title bar, and tabs."""
         if self._theme_applier is not None:
             self._theme_applier(theme)
-            return
+        else:
+            from lotm_forge.app import (
+                apply_application_style,
+                apply_window_title_bar_theme,
+            )
 
-        from lotm_forge.app import (
-            apply_application_style,
-            apply_window_title_bar_theme,
-        )
+            app = QApplication.instance()
+            if isinstance(app, QApplication):
+                apply_application_style(app, theme)
+            apply_window_title_bar_theme(self, theme)
 
-        app = QApplication.instance()
-        if isinstance(app, QApplication):
-            apply_application_style(app, theme)
-        apply_window_title_bar_theme(self, theme)
+        for idx in range(self._tab_widget.count()):
+            widget = self._tab_widget.widget(idx)
+            if isinstance(widget, _WORKSPACE_TAB_TYPES):
+                widget.set_theme(theme)
 
     def _update_preview_limits(
         self,
         max_text_bytes: int,
         max_hex_bytes: int,
     ) -> None:
-        """Update built-in text and hex viewer memory caps on the active registry."""
+        """Update built-in text-limited and hex viewer memory caps on the registry."""
         for reg in self._preview_registry.registered_viewers():
-            if reg.viewer_id == "text":
+            if reg.uses_text_limit or reg.viewer_id == "text":
                 self._preview_registry.register(
                     replace(reg, max_bytes=max_text_bytes),
                 )
@@ -668,10 +1089,53 @@ class MainWindow(QMainWindow):
         bar.showMessage("Ready")
 
     def _build_actions_and_menus(self) -> None:
-        """Create menu bar actions, Recent Files submenu, and primary toolbar."""
+        """Create menu bar actions, Recent Files submenus, and primary toolbar."""
         self._open_action = QAction("&Open Archive...", self)
         self._open_action.setShortcut(QKeySequence.StandardKey.Open)
         self._open_action.triggered.connect(self._on_open_archive_dialog)
+
+        self._open_config_action = QAction("Open &Config File...", self)
+        self._open_config_action.setShortcut(QKeySequence("Ctrl+Alt+O"))
+        self._open_config_action.setToolTip(
+            "Open a standalone .ini, .inc, or .str file in the structured editor",
+        )
+        self._open_config_action.triggered.connect(self._on_open_config_dialog)
+
+        self._save_action = QAction("&Save", self)
+        self._save_action.setShortcut(QKeySequence.StandardKey.Save)
+        self._save_action.setToolTip(
+            "Save disk file changes or stage archive/overlay edits for patch export",
+        )
+        self._save_action.triggered.connect(self._on_save_action)
+
+        self._save_copy_as_action = QAction("Save Copy &As...", self)
+        self._save_copy_as_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
+        self._save_copy_as_action.setToolTip(
+            "Write a copy of the active editor document to disk",
+        )
+        self._save_copy_as_action.triggered.connect(self._on_save_copy_as_action)
+
+        self._undo_action = self._undo_group.createUndoAction(self, "&Undo")
+        self._undo_action.setShortcut(QKeySequence.StandardKey.Undo)
+
+        self._redo_action = self._undo_group.createRedoAction(self, "&Redo")
+        self._redo_action.setShortcuts(
+            [QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")],
+        )
+
+        self._revert_action = QAction("&Revert to Original", self)
+        self._revert_action.setShortcut(QKeySequence("Ctrl+Shift+R"))
+        self._revert_action.setToolTip(
+            "Restore the active editor document to its original loaded bytes",
+        )
+        self._revert_action.triggered.connect(self._on_revert_action)
+
+        self._format_document_action = QAction("&Format Document", self)
+        self._format_document_action.setShortcut(QKeySequence("Ctrl+Shift+F"))
+        self._format_document_action.setToolTip(
+            "Reformat the active INI/INC/STR document using the active format options",
+        )
+        self._format_document_action.triggered.connect(self._on_format_document_action)
 
         self._open_overlay_dir_action = QAction("Open Overlay &Folder...", self)
         self._open_overlay_dir_action.setShortcut(QKeySequence("Ctrl+Shift+O"))
@@ -764,12 +1228,18 @@ class MainWindow(QMainWindow):
         menu_bar = self.menuBar()
         self._file_menu = menu_bar.addMenu("&File")
         self._file_menu.addAction(self._open_action)
+        self._file_menu.addAction(self._open_config_action)
         self._file_menu.addAction(self._open_overlay_dir_action)
         self._file_menu.addAction(self._open_custom_overlay_action)
         self._recent_menu = self._file_menu.addMenu("Open &Recent")
         self._rebuild_recent_menu()
+        self._recent_configs_menu = self._file_menu.addMenu("Open Recent Con&fig")
+        self._rebuild_recent_configs_menu()
         self._recent_overlays_menu = self._file_menu.addMenu("Open Recent O&verlay")
         self._rebuild_recent_overlays_menu()
+        self._file_menu.addSeparator()
+        self._file_menu.addAction(self._save_action)
+        self._file_menu.addAction(self._save_copy_as_action)
         self._file_menu.addSeparator()
         self._file_menu.addAction(self._close_tab_action)
         self._file_menu.addAction(self._close_all_action)
@@ -777,6 +1247,12 @@ class MainWindow(QMainWindow):
         self._file_menu.addAction(self._exit_action)
 
         self._edit_menu = menu_bar.addMenu("&Edit")
+        self._edit_menu.addAction(self._undo_action)
+        self._edit_menu.addAction(self._redo_action)
+        self._edit_menu.addSeparator()
+        self._edit_menu.addAction(self._revert_action)
+        self._edit_menu.addAction(self._format_document_action)
+        self._edit_menu.addSeparator()
         self._edit_menu.addAction(self._preferences_action)
 
         self._archive_menu = menu_bar.addMenu("&Archive")
@@ -803,6 +1279,9 @@ class MainWindow(QMainWindow):
         self._main_toolbar.setObjectName("mainToolbar")
         self._main_toolbar.setMovable(False)
         self._main_toolbar.addAction(self._open_action)
+        self._main_toolbar.addAction(self._open_config_action)
+        self._main_toolbar.addAction(self._save_action)
+        self._main_toolbar.addSeparator()
         self._main_toolbar.addAction(self._open_overlay_dir_action)
         self._main_toolbar.addAction(self._compare_action)
         self._main_toolbar.addSeparator()
@@ -818,6 +1297,9 @@ class MainWindow(QMainWindow):
         """Connect child chrome widgets and workflow controller signals."""
         self._welcome_view.open_archive_requested.connect(
             self._on_open_archive_dialog,
+        )
+        self._welcome_view.open_config_requested.connect(
+            self._on_open_config_dialog,
         )
         self._welcome_view.open_overlay_requested.connect(
             self._on_open_custom_overlay_action,
@@ -863,6 +1345,23 @@ class MainWindow(QMainWindow):
         self._diff_controller.settings_changed.connect(self._save_settings)
         self._diff_controller.log_message.connect(self._log_dock.append_log)
         self._diff_controller.status_message.connect(self._on_status_message)
+
+        self._editor_controller.editor_opened.connect(self._on_editor_opened)
+        self._editor_controller.focus_editor_requested.connect(
+            self._on_focus_editor_requested,
+        )
+        self._editor_controller.staged_store_changed.connect(
+            self._on_staged_store_changed,
+        )
+        self._editor_controller.open_archive_requested.connect(
+            self._on_open_path_requested,
+        )
+        self._editor_controller.recent_configs_changed.connect(
+            self._rebuild_recent_configs_menu,
+        )
+        self._editor_controller.settings_changed.connect(self._save_settings)
+        self._editor_controller.log_message.connect(self._log_dock.append_log)
+        self._editor_controller.status_message.connect(self._on_status_message)
 
     @Slot()
     def _on_toggle_tasks_dock(self) -> None:
@@ -936,6 +1435,27 @@ class MainWindow(QMainWindow):
         clear_action.triggered.connect(self._on_clear_recent_files)
 
     @Slot()
+    def _rebuild_recent_configs_menu(self) -> None:
+        """Populate File -> Open Recent Config from the settings MRU list."""
+        self._recent_configs_menu.clear()
+        if not self._settings.recent_config_files:
+            empty_action = self._recent_configs_menu.addAction(
+                "(No recent config files)"
+            )
+            empty_action.setEnabled(False)
+            return
+
+        for path_str in self._settings.recent_config_files:
+            action = self._recent_configs_menu.addAction(path_str)
+            action.triggered.connect(
+                lambda _checked=False, target=path_str: self.open_config_file(target),
+            )
+
+        self._recent_configs_menu.addSeparator()
+        clear_action = self._recent_configs_menu.addAction("Clear Recent Configs")
+        clear_action.triggered.connect(self._on_clear_recent_configs)
+
+    @Slot()
     def _rebuild_recent_overlays_menu(self) -> None:
         """Populate File -> Open Recent Overlay from the settings MRU list."""
         self._recent_overlays_menu.clear()
@@ -989,16 +1509,17 @@ class MainWindow(QMainWindow):
             self.append_log(exc.user_message, level="WARNING")
 
     def _update_tab_actions(self) -> None:
-        """Sync tab-dependent actions and window title with the active workspace tab."""
+        """Sync tab-dependent actions, `QUndoGroup`, and window title."""
         widget = self._tab_widget.currentWidget()
         archive_tab = widget if isinstance(widget, ArchiveTab) else None
         overlay_tab = widget if isinstance(widget, OverlayTab) else None
         diff_tab = widget if isinstance(widget, DiffTab) else None
+        editor_tab = (
+            widget if isinstance(widget, (IniEditorTab, StrEditorTab)) else None
+        )
         has_tabs = self._tab_widget.count() > 0
 
-        self._close_tab_action.setEnabled(
-            isinstance(widget, (ArchiveTab, DiffTab)),
-        )
+        self._close_tab_action.setEnabled(isinstance(widget, _WORKSPACE_TAB_TYPES))
         self._close_all_action.setEnabled(has_tabs)
         self._extract_all_action.setEnabled(archive_tab is not None)
         self._extract_selected_action.setEnabled(
@@ -1009,7 +1530,28 @@ class MainWindow(QMainWindow):
             diff_tab is not None and diff_tab.summary.has_patchable_entries,
         )
 
-        if isinstance(widget, (ArchiveTab, DiffTab)):
+        self._save_action.setEnabled(editor_tab is not None)
+        self._save_copy_as_action.setEnabled(editor_tab is not None)
+        self._revert_action.setEnabled(editor_tab is not None)
+        self._format_document_action.setEnabled(editor_tab is not None)
+
+        if editor_tab is not None:
+            if editor_tab.is_detached:
+                self._save_action.setText("&Save Copy As...")
+            elif isinstance(editor_tab.origin, ArchiveOrigin):
+                self._save_action.setText("&Stage Changes")
+            else:
+                self._save_action.setText("&Save")
+            stack = editor_tab.undo_stack()
+            if stack is not None:
+                self._undo_group.setActiveStack(stack)
+        else:
+            self._save_action.setText("&Save")
+            active_stack = self._undo_group.activeStack()
+            if active_stack is not None:
+                active_stack.setActive(False)
+
+        if isinstance(widget, _WORKSPACE_TAB_TYPES):
             self.setWindowTitle(f"{widget.tab_title} — {APP_NAME}")
         else:
             self.setWindowTitle(APP_NAME)
@@ -1078,14 +1620,30 @@ class MainWindow(QMainWindow):
             preview_registry=self._preview_registry,
             parent=self._tab_widget,
         )
+        tab.set_theme(self._settings.theme)
         tab.status_message.connect(self._on_tab_status_message)
         tab.selection_changed.connect(self._on_tab_selection_changed)
         tab.extract_requested.connect(self._on_tab_extract_requested)
         tab.extract_all_requested.connect(self._on_extract_all_action)
+        tab.open_in_editor_requested.connect(
+            lambda entry, target=tab: self._on_tab_open_in_editor_requested(
+                target,
+                entry,
+            ),
+        )
+        tab.export_staged_requested.connect(
+            lambda target=tab: self._export_staged_for_tab(target),
+        )
+        tab.discard_staged_requested.connect(
+            lambda target=tab: self._discard_staged_for_tab(target),
+        )
 
+        workspace_id = uuid.uuid4().hex
         tab_index = self._tab_widget.addTab(tab, tab.tab_title)
         self._tab_widget.setTabToolTip(tab_index, tab.tab_tooltip)
         self._tabs_by_key[key] = tab
+        self._workspace_id_by_tab[id(tab)] = workspace_id
+        self._workspace_tab_by_id[workspace_id] = tab
         self._tab_leases[id(tab)] = (lease_id,)
         self._central_stack.setCurrentWidget(self._tab_widget)
         self._tab_widget.setCurrentIndex(tab_index)
@@ -1117,15 +1675,31 @@ class MainWindow(QMainWindow):
             preview_registry=self._preview_registry,
             parent=self._tab_widget,
         )
+        tab.set_theme(self._settings.theme)
         tab.status_message.connect(self._on_tab_status_message)
         tab.selection_changed.connect(self._on_tab_selection_changed)
         tab.extract_requested.connect(self._on_tab_extract_requested)
         tab.extract_all_requested.connect(self._on_extract_all_action)
         tab.load_order_requested.connect(self._on_edit_load_order_action)
         tab.open_source_archive_requested.connect(self._on_open_path_requested)
+        tab.open_in_editor_requested.connect(
+            lambda entry, target=tab: self._on_tab_open_in_editor_requested(
+                target,
+                entry,
+            ),
+        )
+        tab.export_staged_requested.connect(
+            lambda target=tab: self._export_staged_for_tab(target),
+        )
+        tab.discard_staged_requested.connect(
+            lambda target=tab: self._discard_staged_for_tab(target),
+        )
 
+        workspace_id = uuid.uuid4().hex
         tab_index = self._tab_widget.addTab(tab, tab.tab_title)
         self._tab_widget.setTabToolTip(tab_index, tab.tab_tooltip)
+        self._workspace_id_by_tab[id(tab)] = workspace_id
+        self._workspace_tab_by_id[workspace_id] = tab
         self._tab_leases[id(tab)] = lease_ids
         self._central_stack.setCurrentWidget(self._tab_widget)
         self._tab_widget.setCurrentIndex(tab_index)
@@ -1202,6 +1776,7 @@ class MainWindow(QMainWindow):
             preview_registry=self._preview_registry,
             parent=self._tab_widget,
         )
+        tab.set_theme(self._settings.theme)
         tab.status_message.connect(self._on_tab_status_message)
         tab.export_patch_requested.connect(self._on_export_patch_action)
         tab.extract_version_requested.connect(self._on_diff_extract_version_requested)
@@ -1274,12 +1849,176 @@ class MainWindow(QMainWindow):
         """Open the custom overlay builder dialog and mount the selected stack."""
         self._overlay_controller.prompt_and_open_custom_overlay()
 
+    @Slot(object)
+    def _on_editor_opened(self, tab: object) -> None:
+        """Attach a newly created `IniEditorTab` or `StrEditorTab` to the tab bar."""
+        if not isinstance(tab, (IniEditorTab, StrEditorTab)):
+            return
+        if self._is_closing:
+            tab.cancel_pending_work()
+            self._editor_controller.unregister_editor(tab)
+            tab.deleteLater()
+            return
+
+        tab.setParent(self._tab_widget)
+        tab.set_theme(self._settings.theme)
+        stack = tab.undo_stack()
+        if stack is not None:
+            self._undo_group.addStack(stack)
+
+        tab.status_message.connect(self._on_tab_status_message)
+        tab.title_changed.connect(
+            lambda _title, target=tab: self._on_editor_title_changed(target),
+        )
+        tab.dirty_changed.connect(
+            lambda _dirty, target=tab: self._on_editor_dirty_changed(target),
+        )
+        initial_fmt_tab = 1 if isinstance(tab, StrEditorTab) else 0
+        tab.format_options_requested.connect(
+            lambda tab_idx=initial_fmt_tab: self._on_format_options_requested(tab_idx),
+        )
+
+        tab_index = self._tab_widget.addTab(tab, tab.tab_title)
+        self._tab_widget.setTabToolTip(tab_index, tab.tab_tooltip)
+        self._central_stack.setCurrentWidget(self._tab_widget)
+        self._tab_widget.setCurrentIndex(tab_index)
+        self._update_tab_actions()
+
+    @Slot(object)
+    def _on_focus_editor_requested(self, tab: object) -> None:
+        """Focus an already-open editor tab when its origin is opened again."""
+        if not isinstance(tab, (IniEditorTab, StrEditorTab)):
+            return
+        idx = self._tab_widget.indexOf(tab)
+        if idx >= 0:
+            self._central_stack.setCurrentWidget(self._tab_widget)
+            self._tab_widget.setCurrentIndex(idx)
+            self.statusBar().showMessage(
+                f"Focused open editor: {tab.tab_title.lstrip('*')}",
+                3_000,
+            )
+
+    @Slot(str, int, int)
+    def _on_staged_store_changed(
+        self,
+        workspace_id: str,
+        count: int,
+        total_bytes: int,
+    ) -> None:
+        """Sync `#stagedChangesBar` on the owning `ArchiveTab` or `OverlayTab`."""
+        tab = self._workspace_tab_by_id.get(workspace_id)
+        if tab is not None:
+            tab.update_staged_summary(count, total_bytes)
+
+    def _on_tab_open_in_editor_requested(
+        self,
+        tab: ArchiveTab,
+        entry: object,
+    ) -> None:
+        """Open an archive or overlay `.ini`/`.inc`/`.str` entry in an editor tab."""
+        if not isinstance(entry, ArchiveEntryInfo):
+            return
+        ws_id = self._workspace_id_by_tab.get(id(tab))
+        if ws_id is None:
+            return
+        is_overlay = isinstance(tab, OverlayTab)
+        source_archives = (
+            tab.overlay_session.mounted_archives
+            if isinstance(tab, OverlayTab)
+            else (tab.session.source_path,)
+        )
+        self._editor_controller.open_archive_entry(
+            ws_id,
+            tab.session,
+            entry,
+            source_archives=source_archives,
+            source_label=tab.session.source_label,
+            is_overlay=is_overlay,
+        )
+
+    def _export_staged_for_tab(self, tab: ArchiveTab) -> JobHandle | None:
+        """Open `ExportStagedPatchDialog` and submit staged export for `tab`."""
+        ws_id = self._workspace_id_by_tab.get(id(tab))
+        if ws_id is None:
+            return None
+        source = (
+            tab.session
+            if isinstance(tab.session, (BigArchiveSession, BigOverlaySession))
+            else tab.session.source_path
+        )
+        return self._editor_controller.prompt_and_export_staged(
+            ws_id,
+            source,
+            tab.session.source_label,
+        )
+
+    def _discard_staged_for_tab(self, tab: ArchiveTab) -> None:
+        """Confirm and discard all staged changes for `tab`."""
+        ws_id = self._workspace_id_by_tab.get(id(tab))
+        if ws_id is None:
+            return
+        count = self._editor_controller.staged_count(ws_id)
+        if count <= 0:
+            return
+        choice = QMessageBox.question(
+            self,
+            "Discard Staged Changes?",
+            f"Discard {count} staged change(s) for '{tab.session.source_label}'?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if choice == QMessageBox.StandardButton.Yes:
+            self._editor_controller.discard_staged(ws_id)
+
+    def _on_editor_title_changed(self, tab: EditorTab) -> None:
+        """Update tab bar caption, tooltip, and window title when an editor changes."""
+        if self._is_closing:
+            return
+        idx = self._tab_widget.indexOf(tab)
+        if idx >= 0:
+            self._tab_widget.setTabText(idx, tab.tab_title)
+            self._tab_widget.setTabToolTip(idx, tab.tab_tooltip)
+        if self._tab_widget.currentWidget() is tab:
+            self._update_tab_actions()
+
+    def _on_editor_dirty_changed(self, tab: EditorTab) -> None:
+        """Refresh tab bar caption and active actions when dirty state changes."""
+        self._on_editor_title_changed(tab)
+
+    def _on_format_options_requested(self, initial_tab: int = 0) -> None:
+        """Open `FormatOptionsDialog`, persist updates, and sync open editors."""
+        result = self._prompt_format_options(initial_tab=initial_tab)
+        if result is None:
+            return
+        self._settings.ini_format_preset = result.preset
+        self._settings.ini_format_options = result.ini_options
+        self._settings.str_format_options = result.str_options
+        self._save_settings()
+        for idx in range(self._tab_widget.count()):
+            widget = self._tab_widget.widget(idx)
+            if isinstance(widget, IniEditorTab):
+                widget.set_format_options(result.ini_options)
+            elif isinstance(widget, StrEditorTab):
+                widget.set_format_options(result.str_options)
+        self.append_log("Updated INI/STR format options.")
+        self.statusBar().showMessage("Format options updated.", 3_000)
+
     @Slot()
     def _on_edit_load_order_action(self) -> None:
-        """Open the load-order dialog for the currently active `OverlayTab`."""
+        """Open the load-order dialog for the active `OverlayTab`."""
         tab = self.current_overlay_tab
         if tab is None:
             return
+        ws_id = self._workspace_id_by_tab.get(id(tab))
+        staged_count = (
+            self._editor_controller.staged_count(ws_id) if ws_id is not None else 0
+        )
+        if ws_id is not None and staged_count > 0:
+            choice = self._prompt_overlay_reload_staged(tab.tab_title, staged_count)
+            if choice == QMessageBox.StandardButton.Cancel:
+                return
+            if choice == QMessageBox.StandardButton.Discard:
+                self._editor_controller.discard_staged(ws_id)
         self._overlay_controller.prompt_and_edit_load_order(tab)
 
     @Slot()
@@ -1318,7 +2057,8 @@ class MainWindow(QMainWindow):
             f"About {APP_NAME}",
             f"<b>{APP_NAME}</b> v{__version__}<br>"
             f"Powered by <b>lotm</b> v{LOTM_VERSION}<br><br>"
-            "BFME modding workbench for EA BIG4 archives.<br>"
+            "BFME modding workbench for EA BIG4 archives, INI/INC configs, "
+            "and STR localization files.<br>"
             "Licensed under GNU GPL v3.0 or later.",
         )
 
@@ -1329,8 +2069,60 @@ class MainWindow(QMainWindow):
             self.open_archive(path)
 
     @Slot()
+    def _on_open_config_dialog(self) -> None:
+        """Prompt for `.ini`, `.inc`, or `.str` files and open each in an editor."""
+        for path in self._editor_controller.prompt_open_config_paths():
+            self.open_config_file(path)
+
+    @Slot()
+    def _on_save_action(self) -> None:
+        """Save the active disk editor tab or stage changes for an archive editor."""
+        tab = self.current_editor_tab
+        if tab is None:
+            return
+        self._editor_controller.save_or_stage(tab)
+
+    @Slot()
+    def _on_save_copy_as_action(self) -> None:
+        """Write a copy of the active editor document to a chosen disk path."""
+        tab = self.current_editor_tab
+        if tab is None:
+            return
+        self._editor_controller.save_copy_as(tab)
+
+    @Slot()
+    def _on_revert_action(self) -> None:
+        """Prompt and revert the active editor tab to its original loaded bytes."""
+        tab = self.current_editor_tab
+        if tab is None:
+            return
+        choice = QMessageBox.question(
+            self,
+            "Revert to Original?",
+            f"Discard all current edits and revert '{tab.tab_title.lstrip('*')}' "
+            "to its original loaded bytes?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if choice == QMessageBox.StandardButton.Yes:
+            tab.revert_to_original()
+            if isinstance(tab.origin, ArchiveOrigin) and not tab.is_detached:
+                self._editor_controller.unstage_entry(
+                    tab.origin.workspace_id,
+                    tab.origin.entry_name,
+                )
+
+    @Slot()
+    def _on_format_document_action(self) -> None:
+        """Trigger explicit background formatting on the active editor tab."""
+        tab = self.current_editor_tab
+        if tab is None:
+            return
+        tab.request_format_document()
+
+    @Slot()
     def _on_close_current_tab(self) -> None:
-        """Close whichever archive tab is currently active."""
+        """Close whichever workspace tab is currently active."""
         index = self._tab_widget.currentIndex()
         if index >= 0:
             self.close_tab_at(index)
@@ -1340,6 +2132,13 @@ class MainWindow(QMainWindow):
         """Clear the recent archives MRU list and persist settings."""
         self._settings.recent_files.clear()
         self._rebuild_recent_menu()
+        self._save_settings()
+
+    @Slot()
+    def _on_clear_recent_configs(self) -> None:
+        """Clear the recent config files MRU list and persist settings."""
+        self._settings.recent_config_files.clear()
+        self._rebuild_recent_configs_menu()
         self._save_settings()
 
     @Slot()

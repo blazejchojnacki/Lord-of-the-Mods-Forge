@@ -983,6 +983,12 @@ class _FakeWindowOverlaySession(_FakeWindowSession):
     def source_label(self) -> str:
         return f"Overlay ({len(self._mounted)} archives)"
 
+    def resolve_override_chain(
+        self,
+        entry_name: str,
+    ) -> tuple[ArchiveEntryInfo, ...]:
+        return ()
+
 
 def test_main_window_overlay_and_diff_multi_tab_integration(
     monkeypatch: pytest.MonkeyPatch,
@@ -1028,6 +1034,7 @@ def test_main_window_overlay_and_diff_multi_tab_integration(
         _t: str | os.PathLike[str],
         *,
         filter_pattern: str = "",
+        progress_callback: ProgressCallback | None = None,
     ) -> tuple[DiffSummary, _FakeWindowSession, _FakeWindowSession]:
         return summary, _FakeWindowSession(a), _FakeWindowSession(b)
 
@@ -1289,7 +1296,7 @@ def test_main_window_recent_overlays_menu_and_folder_drag_drop(
         # Empty directory drop is ignored; folder with .big files is accepted.
         empty_mime = QMimeData()
         empty_mime.setUrls([QUrl.fromLocalFile(str(empty_dir))])
-        assert _extract_drop_targets(empty_mime) == ([], [])
+        assert _extract_drop_targets(empty_mime) == ([], [], [])
         empty_drag = QDragEnterEvent(
             QPointF(5.0, 5.0),
             Qt.DropAction.CopyAction,
@@ -1302,7 +1309,7 @@ def test_main_window_recent_overlays_menu_and_folder_drag_drop(
 
         dir_mime = QMimeData()
         dir_mime.setUrls([QUrl.fromLocalFile(str(overlay_dir))])
-        assert _extract_drop_targets(dir_mime) == ([], [overlay_dir])
+        assert _extract_drop_targets(dir_mime) == ([], [overlay_dir], [])
         dir_drag = QDragEnterEvent(
             QPointF(5.0, 5.0),
             Qt.DropAction.CopyAction,

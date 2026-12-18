@@ -54,7 +54,7 @@ from lotm_forge.ui.views.diff_tab import (
     UnifiedDiffHighlighter,
     build_unified_text_diff,
 )
-from lotm_forge.ui.views.previews import TextPreviewWidget
+from lotm_forge.ui.views.previews import IniPreviewWidget
 from lotm_forge.workers.diff_jobs import CompareArchivesResult
 from lotm_forge.workers.job_manager import JobManager
 
@@ -473,8 +473,10 @@ def test_diff_tab_previews_unified_mode_context_menu_and_identical_state(
             _select_path("data\\ini\\weapon.ini")
         base_widget = tab.base_preview_pane.active_widget
         target_widget = tab.target_preview_pane.active_widget
-        assert isinstance(base_widget, TextPreviewWidget)
-        assert isinstance(target_widget, TextPreviewWidget)
+        assert isinstance(base_widget, IniPreviewWidget)
+        assert isinstance(target_widget, IniPreviewWidget)
+        assert base_widget.open_in_editor_visible is False
+        assert target_widget.open_in_editor_visible is False
         long_text = "\n".join(f"Line {idx}" for idx in range(200))
         base_widget.editor.setPlainText(long_text)
         target_widget.editor.setPlainText(long_text)
@@ -655,6 +657,7 @@ def test_diff_controller_compare_patch_conflicts_and_closing(
         _t: str | os.PathLike[str],
         *,
         filter_pattern: str = "",
+        progress_callback: ProgressCallback | None = None,
     ) -> tuple[DiffSummary, _FakeDiffTabSession, _FakeDiffTabSession]:
         return (
             summary,

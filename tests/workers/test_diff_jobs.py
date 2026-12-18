@@ -137,7 +137,7 @@ def test_diff_jobs_execute_synchronously_and_clean_up_on_cancel(
     cmp_job = CompareArchivesJob(
         base,
         target,
-        compare_fn=lambda _b, _t, *, filter_pattern="": (
+        compare_fn=lambda _b, _t, *, filter_pattern="", progress_callback=None: (
             summary,
             base_sess,
             target_sess,
@@ -162,6 +162,7 @@ def test_diff_jobs_execute_synchronously_and_clean_up_on_cancel(
         _t: str | os.PathLike[str],
         *,
         filter_pattern: str = "",
+        progress_callback: ProgressCallback | None = None,
     ) -> tuple[DiffSummary, _FakeDiffSession, _FakeDiffSession]:
         cancel_holder[0].cancel()
         return summary, c_base, c_target
@@ -292,6 +293,44 @@ def test_diff_jobs_async_with_job_manager(qtbot: QtBot, tmp_path: Path) -> None:
         assert isinstance(results[1], CreatePatchResult)
         assert len(progress_events) == 1
 
+        def fake_compare_with_progress(
+            _b: str | os.PathLike[str],
+            _t: str | os.PathLike[str],
+            *,
+            filter_pattern: str = "",
+            progress_callback: ProgressCallback | None = None,
+        ) -> tuple[DiffSummary, _FakeDiffSession, _FakeDiffSession]:
+            step = ProgressInfo("data\\ini\\weapon.ini", 5, 10, 5, 10)
+            if progress_callback is not None and not progress_callback(step):
+                raise OperationCancelledError("Cancelled compare.")
+            return (
+                _sample_summary(base, target),
+                _FakeDiffSession(base, b"old"),
+                _FakeDiffSession(target, b"new"),
+            )
+
+        cmp_progress_job = CompareArchivesJob(
+            base,
+            target,
+            compare_fn=fake_compare_with_progress,
+            progress_interval_sec=0.0,
+        )
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            manager.submit(cmp_progress_job)
+        assert isinstance(results[2], CompareArchivesResult)
+        assert len(progress_events) == 2
+
+        cmp_cancel_job = CompareArchivesJob(
+            base,
+            target,
+            compare_fn=fake_compare_with_progress,
+            progress_interval_sec=0.0,
+        )
+        cmp_cancel_job.cancel()
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            manager.submit(cmp_cancel_job)
+        assert len(cancelled) == 1
+
         def cancel_on_base(_name: str, _cap: int) -> PreviewPayload:
             cancel_preview.cancel()
             return PreviewPayload(data=b"old", total_size=3, truncated=False)
@@ -299,6 +338,101 @@ def test_diff_jobs_async_with_job_manager(qtbot: QtBot, tmp_path: Path) -> None:
         base_sess.on_read = cancel_on_base
         with qtbot.waitSignal(manager.job_finished, timeout=5_000):
             manager.submit(cancel_preview)
+        assert len(cancelled) == 2
+    finally:
+        manager.shutdown()
+
+
+def test_read_diff_preview_job_prepare_fn_and_single_side(
+    qtbot: QtBot,
+    tmp_path: Path,
+) -> None:
+    base_sess = _FakeDiffSession(tmp_path / "base.big", b"Object Base\nEnd\n")
+    target_sess = _FakeDiffSession(tmp_path / "target.big", b"Object Target\nEnd\n")
+    base_entry = ArchiveEntryInfo("data\\ini\\unit.ini", 16, 10)
+    target_entry = ArchiveEntryInfo("data\\ini\\unit.ini", 18, 20)
+
+    def prepare(entry: ArchiveEntryInfo, payload: PreviewPayload) -> tuple[str, int]:
+        return (entry.name, len(payload.data))
+
+    manager = JobManager(max_threads=1)
+    results: list[object] = []
+    cancelled: list[str] = []
+    manager.job_succeeded.connect(lambda _jid, res: results.append(res))
+    manager.job_cancelled.connect(lambda _jid, reason: cancelled.append(reason))
+
+    try:
+        both_job = ReadDiffPreviewJob(
+            "data\\ini\\unit.ini",
+            256,
+            base_session=base_sess,
+            target_session=target_sess,
+            base_entry=base_entry,
+            target_entry=target_entry,
+            prepare_fn=prepare,
+        )
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            manager.submit(both_job)
+        both_res = results[0]
+        assert isinstance(both_res, ReadDiffPreviewResult)
+        assert both_res.base_prepared == ("data\\ini\\unit.ini", 16)
+        assert both_res.target_prepared == ("data\\ini\\unit.ini", 18)
+
+        # Added-only entry (base_session=None) synthesizes target ArchiveEntryInfo.
+        target_only = ReadDiffPreviewJob(
+            "data\\ini\\added.ini",
+            256,
+            base_session=None,
+            target_session=target_sess,
+            prepare_fn=prepare,
+        )
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            manager.submit(target_only)
+        added_res = results[1]
+        assert isinstance(added_res, ReadDiffPreviewResult)
+        assert added_res.base_payload is None
+        assert added_res.base_prepared is None
+        assert added_res.target_prepared == ("data\\ini\\added.ini", 18)
+
+        # Cancel during prepare_fn aborts cleanly.
+        def prepare_cancel(
+            _entry: ArchiveEntryInfo, _payload: PreviewPayload
+        ) -> object:
+            cancel_job.cancel()
+            return None
+
+        cancel_job = ReadDiffPreviewJob(
+            "data\\ini\\unit.ini",
+            256,
+            base_session=base_sess,
+            target_session=target_sess,
+            prepare_fn=prepare_cancel,
+        )
+        with qtbot.waitSignal(manager.job_finished, timeout=5_000):
+            manager.submit(cancel_job)
         assert len(cancelled) == 1
     finally:
         manager.shutdown()
+
+    # Synchronous execute() check for deterministic coverage tracing.
+    sync_both = ReadDiffPreviewJob(
+        "data\\ini\\unit.ini",
+        256,
+        base_session=base_sess,
+        target_session=target_sess,
+        base_entry=base_entry,
+        target_entry=target_entry,
+        prepare_fn=prepare,
+    ).execute()
+    assert sync_both.base_prepared == ("data\\ini\\unit.ini", 16)
+    assert sync_both.target_prepared == ("data\\ini\\unit.ini", 18)
+
+    sync_synth = ReadDiffPreviewJob(
+        "data\\ini\\added.ini",
+        256,
+        base_session=None,
+        target_session=target_sess,
+        prepare_fn=prepare,
+    ).execute()
+    assert sync_synth.base_prepared is None
+    assert sync_synth.target_prepared == ("data\\ini\\added.ini", 18)

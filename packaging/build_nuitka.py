@@ -36,7 +36,8 @@ DEFAULT_ICON_PATH = (
 )
 DEFAULT_COMPANY_NAME = "Błażej Chojnacki"
 DEFAULT_FILE_DESCRIPTION = (
-    "Desktop modding workbench for EA Battle for Middle-earth BIG4 archives"
+    "Desktop modding workbench for EA Battle for Middle-earth BIG4 archives, "
+    "INI/INC configs, and STR localization files"
 )
 DEFAULT_COPYRIGHT = (
     "Copyright (c) 2026 Błażej Chojnacki. Licensed under GPL-3.0-or-later."

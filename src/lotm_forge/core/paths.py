@@ -9,22 +9,14 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+import contextlib
 import os
+import stat
+from collections.abc import Callable
 from pathlib import Path
+from typing import NoReturn
 
-from .errors import ArchiveIOError, ArchiveSecurityError
-
-_WINDOWS_RESERVED_DEVICES: frozenset[str] = frozenset(
-    {
-        "con",
-        "prn",
-        "aux",
-        "nul",
-        *(f"com{i}" for i in range(1, 10)),
-        *(f"lpt{i}" for i in range(1, 10)),
-    },
-)
-_RESERVED_STAGING_PREFIX = ".lotm-forge-"
+from .errors import ArchiveIOError, ForgeError
 
 
 def resolve_path(path: str | os.PathLike[str]) -> Path:
@@ -173,119 +165,79 @@ def normalize_virtual_path(raw_path: str) -> tuple[str, ...]:
     return tuple(segment for segment in normalized.split("\\") if segment)
 
 
-def validate_extract_target(
-    output_dir: str | os.PathLike[str],
-    virtual_path: str,
-) -> Path:
+def read_bounded_disk_bytes(
+    file_path: str | os.PathLike[str],
+    max_bytes: int,
+    *,
+    kind_label: str,
+    security_error_cls: type[ForgeError],
+    io_error_cls: type[ForgeError],
+    translate_os_error: Callable[[OSError, str], NoReturn],
+) -> bytes:
     """
-    Validate and resolve an untrusted archive virtual path beneath `output_dir`.
-
-    Rejects Zip-Slip traversal, absolute/UNC paths, drive prefixes, NTFS
-    Alternate Data Streams, Windows reserved device names, trailing dots/spaces,
-    reserved staging prefixes, and symlinked destination ancestors.
+    Open `file_path` once, enforce `max_bytes` via `os.fstat`, and read payload.
 
     Parameters
     ----------
-    output_dir : str | os.PathLike[str]
-        Root extraction directory on disk.
-    virtual_path : str
-        Raw virtual path stored inside a BIG4 archive or overlay.
+    file_path : str | os.PathLike[str]
+        Candidate regular file on disk.
+    max_bytes : int
+        Maximum permitted byte size before raising `security_error_cls`.
+    kind_label : str
+        Human-readable document kind label for diagnostic messages.
+    security_error_cls : type[ForgeError]
+        Security exception raised when the file exceeds `max_bytes`.
+    io_error_cls : type[ForgeError]
+        I/O exception raised when `file_path` is absent or not a regular file.
+    translate_os_error : Callable[[OSError, str], NoReturn]
+        Domain error translator invoked on unexpected `OSError` failures.
 
     Returns
     -------
-    pathlib.Path
-        Safe destination file path strictly inside resolved `output_dir`.
-
-    Raises
-    ------
-    ArchiveSecurityError
-        If `virtual_path` violates path containment or Windows/NTFS safety rules.
-    ArchiveIOError
-        If `output_dir` cannot be resolved by the operating system.
+    bytes
+        Raw file bytes up to `max_bytes`.
     """
-    if not virtual_path or not virtual_path.strip():
-        raise ArchiveSecurityError(
-            "Archive entry has an empty virtual path.",
-            repr(virtual_path),
-        )
-    if "\x00" in virtual_path:
-        raise ArchiveSecurityError(
-            "Archive entry path contains a NUL byte.",
-            repr(virtual_path),
-        )
-    if ":" in virtual_path:
-        raise ArchiveSecurityError(
-            "Archive entry path contains a drive prefix or NTFS stream.",
-            virtual_path,
-        )
+    path = Path(file_path)
+    try:
+        with path.open("rb") as handle:
+            st = os.fstat(handle.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                raise io_error_cls(
+                    f"{kind_label} file not found: '{path}'.",
+                    str(path),
+                )
+            if st.st_size > max_bytes:
+                raise security_error_cls(
+                    f"File '{path.name}' ({st.st_size:,} bytes) exceeds maximum "
+                    f"allowed {kind_label} size ({max_bytes:,} bytes).",
+                    str(path),
+                )
+            data = handle.read(max_bytes + 1)
+    except (FileNotFoundError, IsADirectoryError) as exc:
+        raise io_error_cls(
+            f"{kind_label} file not found: '{path}'.",
+            str(exc),
+        ) from exc
+    except PermissionError as exc:
+        is_directory = False
+        with contextlib.suppress(OSError):
+            is_directory = path.is_dir()
+        if is_directory:
+            raise io_error_cls(
+                f"{kind_label} file not found: '{path}'.",
+                str(exc),
+            ) from exc
+        translate_os_error(exc, f"read '{path.name}'")
+    except OSError as exc:
+        translate_os_error(exc, f"read '{path.name}'")
 
-    normalized = virtual_path.replace("/", "\\")
-    if normalized.startswith("\\"):
-        raise ArchiveSecurityError(
-            "Archive entry path cannot be absolute or UNC-rooted.",
-            virtual_path,
+    if len(data) > max_bytes:
+        raise security_error_cls(
+            f"File '{path.name}' exceeds maximum allowed "
+            f"{kind_label} size ({max_bytes:,} bytes).",
+            str(path),
         )
-
-    segments = normalized.split("\\")
-    if any(not segment for segment in segments):
-        raise ArchiveSecurityError(
-            "Archive entry path contains empty path segments.",
-            virtual_path,
-        )
-
-    for segment in segments:
-        if segment in (".", ".."):
-            raise ArchiveSecurityError(
-                "Archive entry path attempts directory traversal.",
-                virtual_path,
-            )
-        if segment[-1] in (" ", "."):
-            raise ArchiveSecurityError(
-                "Archive entry path ends with a trailing dot or space.",
-                virtual_path,
-            )
-        lowered = segment.lower()
-        stem = lowered.split(".", maxsplit=1)[0]
-        if stem in _WINDOWS_RESERVED_DEVICES:
-            raise ArchiveSecurityError(
-                "Archive entry path uses a reserved Windows device name.",
-                virtual_path,
-            )
-        if lowered.startswith(_RESERVED_STAGING_PREFIX):
-            raise ArchiveSecurityError(
-                "Archive entry path uses a reserved staging prefix.",
-                virtual_path,
-            )
-
-    output_root = resolve_path(output_dir)
-    if output_root.is_symlink():
-        raise ArchiveSecurityError(
-            "Extraction destination cannot be a symbolic link.",
-            str(output_root),
-        )
-
-    current = output_root
-    for segment in segments:
-        current = current / segment
-        if current.is_symlink():
-            raise ArchiveSecurityError(
-                "Extraction target traverses or hits a symbolic link.",
-                str(current),
-            )
-
-    resolved_target = resolve_path(current)
-    root_parts = normalized_path_parts(output_root)
-    target_parts = normalized_path_parts(resolved_target)
-    if (
-        not is_same_or_nested_path(target_parts, root_parts)
-        or target_parts == root_parts
-    ):
-        raise ArchiveSecurityError(
-            "Extraction target escapes the destination directory.",
-            virtual_path,
-        )
-
-    return resolved_target
+    return data
 
 
 __all__ = [
@@ -294,6 +246,6 @@ __all__ = [
     "normalize_path_key",
     "normalize_virtual_path",
     "normalized_path_parts",
+    "read_bounded_disk_bytes",
     "resolve_path",
-    "validate_extract_target",
 ]

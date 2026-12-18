@@ -22,6 +22,7 @@ from PySide6.QtGui import (
     QSyntaxHighlighter,
     QTextCharFormat,
     QTextDocument,
+    QUndoStack,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -66,7 +67,6 @@ from .preview_registry import (
     PreviewRegistry,
 )
 from .previews import (
-    TextPreviewWidget,
     create_default_preview_registry,
     decode_preview_text,
 )
@@ -172,6 +172,7 @@ class _SingleSidePreviewPane(QWidget):
     def __init__(self, heading: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._viewers: dict[str, BasePreviewWidget] = {}
+        self._theme: str = "dark"
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -205,19 +206,28 @@ class _SingleSidePreviewPane(QWidget):
         self._placeholder.setText(text)
         self._stack.setCurrentWidget(self._placeholder)
 
+    def set_theme(self, theme: str) -> None:
+        """Forward theme changes to cached preview viewers on this side."""
+        self._theme = theme
+        for viewer in self._viewers.values():
+            viewer.set_theme(theme)
+
     def show_payload(
         self,
         registration: PreviewRegistration,
         entry: ArchiveEntryInfo,
         payload: PreviewPayload,
+        prepared: object | None = None,
     ) -> None:
         """Render `payload` via the cached viewer for `registration`."""
         viewer = self._viewers.get(registration.viewer_id)
         if viewer is None:
             viewer = registration.factory(self._stack)
+            viewer.set_theme(self._theme)
+            viewer.set_open_in_editor_visible(False)
             self._viewers[registration.viewer_id] = viewer
             self._stack.addWidget(viewer)
-        viewer.display_payload(entry, payload)
+        viewer.display_prepared(entry, payload, prepared)
         self._stack.setCurrentWidget(viewer)
 
 
@@ -331,6 +341,15 @@ class DiffTab(QWidget):
             f"Unchanged: {self._summary.unchanged_count:,}",
         )
         return "\n".join(lines)
+
+    @property
+    def is_dirty(self) -> bool:
+        """Read-only comparison tabs never hold unsaved edits."""
+        return False
+
+    def undo_stack(self) -> QUndoStack | None:
+        """Comparison tabs have no undo stack."""
+        return None
 
     @property
     def table_model(self) -> DiffTableModel:
@@ -797,12 +816,33 @@ class DiffTab(QWidget):
         target_sess = (
             self._target_session if entry.status != DiffStatus.REMOVED else None
         )
+        base_entry_meta = (
+            ArchiveEntryInfo(
+                name=entry.name,
+                size=entry.base_size or 0,
+                offset=entry.base_offset or 0,
+            )
+            if base_sess is not None
+            else None
+        )
+        target_entry_meta = (
+            ArchiveEntryInfo(
+                name=entry.name,
+                size=entry.target_size or 0,
+                offset=entry.target_offset or 0,
+            )
+            if target_sess is not None
+            else None
+        )
 
         job = ReadDiffPreviewJob(
             entry.name,
             registration.max_bytes,
             base_session=base_sess,
             target_session=target_sess,
+            base_entry=base_entry_meta,
+            target_entry=target_entry_meta,
+            prepare_fn=registration.prepare_preview,
         )
         queued = Qt.ConnectionType.QueuedConnection
         job.signals.succeeded.connect(self._on_preview_succeeded, queued)
@@ -828,7 +868,7 @@ class DiffTab(QWidget):
         """Populate either the side-by-side panes or the unified diff editor."""
         if self._preview_mode == "unified":
             self._disconnect_scroll_sync()
-            if registration.viewer_id != "text":
+            if not registration.supports_text_diff:
                 self._unified_banner.clear()
                 self._unified_banner.setVisible(False)
                 self._unified_editor.setPlainText(
@@ -872,7 +912,12 @@ class DiffTab(QWidget):
                 size=entry.base_size or result.base_payload.total_size,
                 offset=entry.base_offset or 0,
             )
-            self._base_pane.show_payload(registration, base_meta, result.base_payload)
+            self._base_pane.show_payload(
+                registration,
+                base_meta,
+                result.base_payload,
+                result.base_prepared,
+            )
         else:
             self._base_pane.show_placeholder("Not present in base archive (Added).")
 
@@ -886,6 +931,7 @@ class DiffTab(QWidget):
                 registration,
                 target_meta,
                 result.target_payload,
+                result.target_prepared,
             )
         else:
             self._target_pane.show_placeholder(
@@ -906,8 +952,20 @@ class DiffTab(QWidget):
             target_bar.valueChanged.disconnect(self._on_target_scroll_changed)
         self._linked_scrollbars = None
 
+    def set_theme(self, theme: str) -> None:
+        """
+        Update cached Base and Target preview viewers for `theme`.
+
+        Parameters
+        ----------
+        theme : str
+            Active theme identifier (``"dark"`` or ``"light"``).
+        """
+        self._base_pane.set_theme(theme)
+        self._target_pane.set_theme(theme)
+
     def _update_scroll_sync(self) -> None:
-        """Link Base and Target vertical scrollbars when both sides show text."""
+        """Link Base and Target vertical scrollbars when both sides expose one."""
         self._disconnect_scroll_sync()
         if (
             self._preview_mode != "side_by_side"
@@ -916,13 +974,15 @@ class DiffTab(QWidget):
             return
         base_widget = self._base_pane.active_widget
         target_widget = self._target_pane.active_widget
-        if not isinstance(base_widget, TextPreviewWidget) or not isinstance(
+        if not isinstance(base_widget, BasePreviewWidget) or not isinstance(
             target_widget,
-            TextPreviewWidget,
+            BasePreviewWidget,
         ):
             return
-        base_bar = base_widget.editor.verticalScrollBar()
-        target_bar = target_widget.editor.verticalScrollBar()
+        base_bar = base_widget.vertical_scroll_bar()
+        target_bar = target_widget.vertical_scroll_bar()
+        if base_bar is None or target_bar is None:
+            return
         base_bar.valueChanged.connect(self._on_base_scroll_changed)
         target_bar.valueChanged.connect(self._on_target_scroll_changed)
         self._linked_scrollbars = (base_bar, target_bar)

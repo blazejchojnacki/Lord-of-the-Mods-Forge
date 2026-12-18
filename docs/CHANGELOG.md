@@ -5,6 +5,33 @@ All notable changes to the Lord of the Mods Forge (`lotm-forge`) project will be
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-13
+
+### Added
+- **Pure-Python INI, STR & Staged Patching Facades (`lotm_forge.core`)**:
+  - Typed `IniError` (`IniParseForgeError`, `IniSecurityForgeError`, `IniIOError`, `IniValidationError`) and `StrDocumentError` (`StrParseForgeError`, `StrSecurityForgeError`, `StrIOError`, `StrValidationError`) hierarchies in `core/errors.py`.
+  - Shared `FormatPreset` (`PRESERVE` / `CANONICAL`), `IniFormatOptionsSpec`, `StrFormatOptionsSpec`, and decoded-text `detect_line_ending` (supporting UTF-8, Windows-1252, and UTF-16 LE/BE CRLF/LF detection) in `core/format_options.py`.
+  - Schema validator `IniSchemaValidator` (`core/ini_schema.py`) wrapping `lotm.ini.DelimiterGroup` (`can_nest`, `allowed_children`, `optional_levels`) and `MAX_INI_DEPTH`, handling `.inc` `start_level`, `ScriptNode` depth, non-stackable optional wrappers, and custom mod blocks.
+  - `IniDocumentSession` (`core/ini_document.py`) and `StrDocumentSession` (`core/str_document.py`) with pre-read `MAX_INI_FILE_SIZE` / `MAX_STR_FILE_SIZE` enforcement, pure-Python `IniTreeItem` mirror trees, `NodePath`/row-addressed CRUD and zero-copy `ConstructFile.move_to()`, `ConstructFile.validate()` / `repair()`, `reload_from_bytes()` for post-save/revert `StableVector` reclamation, and legacy `cp1252` -> UTF-8 fallback warning detection.
+  - Per-workspace thread-safe `StagedPatchStore` and `export_staged_archive` (`core/pipeline.py`) wrapping short-lived `lotm.pipeline.ArchiveEditor` sessions for minimal delta patches (`save_patch()`) and constant-memory full archive rebuilds (`save()`).
+  - Persisted `recent_config_files`, `last_config_open_dir`, `last_config_save_dir`, `ini_format_preset`, `ini_format_options`, and `str_format_options` in `SettingsStore`.
+- **Background Workers (`lotm_forge.workers`)**:
+  - Extended `ReadPreviewJob` and `ReadDiffPreviewJob` with off-thread `prepare_fn` preview parsing.
+  - Added `OpenIniDocumentJob`, `OpenStrDocumentJob`, `FormatIniJob`, `FormatStrJob`, `SaveDocumentJob`, and `ExportStagedPatchJob` in `workers/ini_jobs.py` passing immutable bytes across threads to prevent races on lock-free C++ ASTs.
+- **Pluggable INI/STR Previews, Qt Models & Undo Commands (`lotm_forge.ui`)**:
+  - Dual-theme `SageIniHighlighter`, `IniPreviewWidget` (`.ini`/`.inc`), and `StrPreviewWidget` (`.str`) registered at `priority=10` with `supports_text_diff=True` and `uses_text_limit=True`, preserving `DiffTab` Unified Diff and Side-by-Side Sync Scroll while skipping AST parsing on truncated payloads.
+  - `IniAstModel` / `IniAstFilterProxyModel` (pure-Python `IniTreeItem` indexing, schema-validated drag-and-drop with cross-tab MIME UUID isolation, `qtmodeltester`-verified) and `StrTableModel` / `StrFilterProxyModel` (category/search/duplicate filters).
+  - `NodePath` and row-addressed `QUndoCommand` suite (`ui/commands/ini_commands.py`) including snapshot-based `FormatDocumentCommand` and `RepairDocumentCommand` resilient to post-save `StableVector` reloads.
+- **Structured INI/INC/STR Editor Workbench & Staged Patching UX**:
+  - `WorkspaceTabProtocol`, 3-pane `IniEditorTab` (schema-filtered context menu, 7-page node inspector, debounced live formatted preview, collapsible diagnostics banner), and virtualized `StrEditorTab` (multiline `\n` preview, duplicate-key badge, parse-warning banner).
+  - `FormatOptionsDialog`, `ExportStagedPatchDialog`, `#stagedChangesBar` on `ArchiveTab` / `OverlayTab`, and `EditorController` (origin deduplication, per-workspace staging, no-op auto-unstaging, explicit `cp1252` fallback confirmation, `WritePathGuard`-protected disk saves and patch exports, parent-close detaching).
+  - `MainWindow`, `WelcomeView`, and CLI integration: `QUndoGroup` syncing **Edit -> Undo** (`Ctrl+Z`) and **Edit -> Redo** (`Ctrl+Y`, `Ctrl+Shift+Z`), **Edit -> Revert to Original** (`Ctrl+Shift+R`), **Edit -> Format Document** (`Ctrl+Shift+F`), **File -> Open Config File...** (`Ctrl+Alt+O`), **File -> Open Recent Config**, **File -> Save / Stage Changes** (`Ctrl+S`), **File -> Save Copy As...** (`Ctrl+Shift+S`), `.ini`/`.inc`/`.str` drag-and-drop and startup CLI arguments, live theme broadcast, overlay reload staged prompt, async save/export close deferral, and 4-step ordered `closeEvent` confirmation.
+
+### Changed
+- Upgraded exact dependency pin to `lord-of-the-mods==0.8.0`.
+- Adopted native `lotm.big` v0.8.0 APIs across `core/errors.py` (`BigEntryNotFoundError`, `BigCancelledError`), `core/session.py` (`read_entry(..., max_bytes=...)`), `core/overlay.py` (native `BigOverlay.find_overwrites()`, `extract_all(..., safe_mode=...)`, and `resolve_override_chain()`), and `core/diff.py` (`BigDiffModifiedEntry` + progress forwarding), removing Python-side overlay staging and `"not found"` string heuristics.
+- Updated `packaging/build_nuitka.py` Windows executable description and `SECURITY.md` supported versions and INI/STR bounds documentation.
+
 ## [0.2.0] - 2026-12-05
 
 ### Added
@@ -60,5 +87,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Known Limitations
 - Single-entry extraction (`ExtractEntryJob`) writes to a temporary file and commits atomically on completion. Multi-file directory/folder extraction (`ExtractArchiveJob`) stops cooperatively on cancellation and may leave partially extracted files on disk until `lotm` v0.7.0 introduces native C++ `safe_mode` rollback and overwrite detection.
 
+[0.3.0]: https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/releases/tag/v0.3.0
 [0.2.0]: https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/releases/tag/v0.2.0
 [0.1.0]: https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/releases/tag/v0.1.0

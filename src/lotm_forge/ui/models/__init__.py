@@ -32,6 +32,21 @@ from .ini_ast_model import (
     IniAstFilterProxyModel,
     IniAstModel,
 )
+from .problems_model import (
+    PROBLEM_CATEGORY_LABELS,
+    ProblemColumn,
+    ProblemDataRole,
+    ProblemsFilterProxyModel,
+    ProblemsTreeModel,
+    format_problem_category,
+    format_problem_severity,
+)
+from .references_model import (
+    ReferenceColumn,
+    ReferenceDataRole,
+    ReferencesFilterProxyModel,
+    ReferencesTableModel,
+)
 from .str_table_model import (
     STR_DUPLICATE_ROLE,
     STR_SNAPSHOT_ROLE,
@@ -44,6 +59,7 @@ __all__ = [
     "INI_NODE_MIME_TYPE",
     "NODE_KIND_ROLE",
     "NODE_PATH_ROLE",
+    "PROBLEM_CATEGORY_LABELS",
     "STR_DUPLICATE_ROLE",
     "STR_SNAPSHOT_ROLE",
     "ArchiveColumn",
@@ -57,10 +73,20 @@ __all__ = [
     "IniAstColumn",
     "IniAstFilterProxyModel",
     "IniAstModel",
+    "ProblemColumn",
+    "ProblemDataRole",
+    "ProblemsFilterProxyModel",
+    "ProblemsTreeModel",
+    "ReferenceColumn",
+    "ReferenceDataRole",
+    "ReferencesFilterProxyModel",
+    "ReferencesTableModel",
     "StrColumn",
     "StrFilterProxyModel",
     "StrTableModel",
     "format_byte_size",
     "format_node_type",
+    "format_problem_category",
+    "format_problem_severity",
     "format_signed_byte_delta",
 ]

@@ -31,6 +31,7 @@ from .previews import (
     format_hex_dump,
 )
 from .str_editor_tab import StrEditorTab
+from .workspace_folder_tab import WorkspaceFolderTab
 from .workspace_tab import WorkspaceTabProtocol
 
 __all__ = [
@@ -49,6 +50,7 @@ __all__ = [
     "StrEditorTab",
     "StrPreviewWidget",
     "TextPreviewWidget",
+    "WorkspaceFolderTab",
     "WorkspaceTabProtocol",
     "build_unified_text_diff",
     "create_default_preview_registry",

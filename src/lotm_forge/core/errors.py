@@ -33,6 +33,7 @@ from lotm.ini import (
 from lotm.ini import (
     IniSecurityError as LotmIniSecurityError,
 )
+from lotm.lua import LuaError as LotmLuaError
 from lotm.strings import (
     StrAmbiguousMatchError,
 )
@@ -47,6 +48,10 @@ from lotm.strings import (
 )
 from lotm.strings import (
     StrSecurityError as LotmStrSecurityError,
+)
+from lotm.workspace import (
+    WorkspaceCancelledError,
+    WorkspaceDocumentsReleasedError,
 )
 
 
@@ -187,6 +192,10 @@ class StrIOError(StrDocumentError):
 
 class StrValidationError(StrDocumentError):
     """Raised when a `.str` operation receives invalid keys, rows, or values."""
+
+
+class WorkspaceError(ForgeError):
+    """Base exception for cross-file workspace indexing, analysis, and tracing."""
 
 
 def raise_translated_archive_error(
@@ -411,6 +420,76 @@ def raise_translated_str_error(exc: Exception, operation: str) -> NoReturn:
     ) from exc
 
 
+def raise_translated_workspace_error(
+    exc: Exception,
+    operation: str,
+    *,
+    was_cancelled: bool = False,
+) -> NoReturn:
+    """
+    Translate a native `lotm.workspace` or stdlib exception into `WorkspaceError`.
+
+    Parameters
+    ----------
+    exc : Exception
+        Original exception caught at the `lotm.workspace` boundary.
+    operation : str
+        Short imperative description of the failing operation.
+    was_cancelled : bool, default=False
+        Whether the caller's progress callback requested cancellation.
+
+    Raises
+    ------
+    OperationCancelledError
+        If `exc` is `WorkspaceCancelledError` or cancellation was requested.
+    WorkspaceError
+        For released AST documents, missing paths, archive/parse/validation
+        failures, filesystem errors, or unexpected faults.
+    """
+    detail = str(exc)
+
+    if isinstance(exc, ForgeError):
+        raise exc
+    if isinstance(exc, (WorkspaceCancelledError, BigCancelledError)) or (
+        was_cancelled and isinstance(exc, (BigArchiveError, RuntimeError))
+    ):
+        raise OperationCancelledError(f"Cancelled {operation}.", detail) from exc
+    if isinstance(exc, WorkspaceDocumentsReleasedError):
+        raise WorkspaceError(
+            f"Workspace AST documents were released before {operation}.",
+            detail,
+        ) from exc
+    if isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+        raise WorkspaceError(
+            f"Workspace path not found while trying to {operation}.",
+            detail,
+        ) from exc
+    if isinstance(exc, BigArchiveError):
+        raise WorkspaceError(
+            f"Archive error while trying to {operation}.",
+            detail,
+        ) from exc
+    if isinstance(exc, (LotmIniError, LotmStrError, LotmLuaError)):
+        raise WorkspaceError(
+            f"Parse or validation error while trying to {operation}.",
+            detail,
+        ) from exc
+    if isinstance(exc, ValueError):
+        raise WorkspaceError(
+            f"Invalid workspace input for {operation}.",
+            detail,
+        ) from exc
+    if isinstance(exc, OSError):
+        raise WorkspaceError(
+            f"Filesystem error while trying to {operation}.",
+            detail,
+        ) from exc
+    raise WorkspaceError(
+        f"Unexpected workspace error while trying to {operation}.",
+        detail,
+    ) from exc
+
+
 __all__ = [
     "ArchiveError",
     "ArchiveFormatError",
@@ -431,7 +510,9 @@ __all__ = [
     "StrParseForgeError",
     "StrSecurityForgeError",
     "StrValidationError",
+    "WorkspaceError",
     "raise_translated_archive_error",
     "raise_translated_ini_error",
     "raise_translated_str_error",
+    "raise_translated_workspace_error",
 ]

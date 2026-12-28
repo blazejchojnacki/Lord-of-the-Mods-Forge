@@ -121,6 +121,25 @@ def test_recent_config_files_add_deduplicate_cap_and_remove(tmp_path: Path) -> N
     assert len(settings.recent_config_files) == MAX_RECENT_FILES - 1
 
 
+def test_recent_workspaces_add_deduplicate_cap_and_remove(tmp_path: Path) -> None:
+    settings = AppSettings()
+    for idx in range(MAX_RECENT_FILES + 2):
+        settings.add_recent_workspace(tmp_path / f"ws_{idx}")
+
+    assert len(settings.recent_workspaces) == MAX_RECENT_FILES
+    assert settings.recent_workspaces[0] == str(tmp_path / f"ws_{MAX_RECENT_FILES + 1}")
+
+    reopened = tmp_path / f"WS_{MAX_RECENT_FILES}"
+    settings.add_recent_workspace(reopened)
+    assert len(settings.recent_workspaces) == MAX_RECENT_FILES
+    assert settings.recent_workspaces[0] == str(reopened)
+
+    settings.remove_recent_workspace(tmp_path / f"ws_{MAX_RECENT_FILES}")
+    assert len(settings.recent_workspaces) == MAX_RECENT_FILES - 1
+    settings.remove_recent_workspace(tmp_path / "absent_ws")
+    assert len(settings.recent_workspaces) == MAX_RECENT_FILES - 1
+
+
 def test_settings_store_missing_file_returns_defaults(tmp_path: Path) -> None:
     store = SettingsStore(tmp_path / "settings.json")
     assert store.config_path == tmp_path / "settings.json"
@@ -153,8 +172,14 @@ def test_settings_store_roundtrip_and_no_leftover_temp_files(tmp_path: Path) -> 
             str(tmp_path / "gamedata.ini"),
             str(tmp_path / "lotr.str"),
         ],
+        recent_workspaces=[str(tmp_path / "ws_a"), str(tmp_path / "ws_b")],
         last_config_open_dir=str(tmp_path / "ini"),
         last_config_save_dir=str(tmp_path / "out_ini"),
+        last_workspace_dir=str(tmp_path / "ws_root"),
+        workspace_include_scripts=False,
+        workspace_filter_pattern="data\\ini\\*",
+        workspace_auto_analyze_on_open=True,
+        workspace_lua_dialect="4.0",
         ini_format_preset=FormatPreset.CANONICAL.value,
         ini_format_options=IniFormatOptionsSpec.canonical(indent="\t"),
         str_format_options=StrFormatOptionsSpec.canonical(indent="\t"),
@@ -215,6 +240,18 @@ def test_settings_store_coerces_invalid_field_values(tmp_path: Path) -> None:
         ],
         "last_config_open_dir": 11,
         "last_config_save_dir": False,
+        "recent_workspaces": [
+            "C:\\mods\\ws1",
+            "c:\\mods\\WS1",
+            "",
+            123,
+            *[f"C:\\mods\\w{i}" for i in range(MAX_RECENT_FILES + 2)],
+        ],
+        "last_workspace_dir": 7,
+        "workspace_include_scripts": "nope",
+        "workspace_filter_pattern": "   ",
+        "workspace_auto_analyze_on_open": "yes",
+        "workspace_lua_dialect": "99.9-invalid",
         "ini_format_preset": "unknown-preset",
         "ini_format_options": {
             "indent": "invalid-indent",
@@ -232,6 +269,13 @@ def test_settings_store_coerces_invalid_field_values(tmp_path: Path) -> None:
     assert loaded.recent_config_files[0] == "C:\\mods\\a.ini"
     assert loaded.last_config_open_dir == ""
     assert loaded.last_config_save_dir == ""
+    assert len(loaded.recent_workspaces) == MAX_RECENT_FILES
+    assert loaded.recent_workspaces[0] == "C:\\mods\\ws1"
+    assert loaded.last_workspace_dir == ""
+    assert loaded.workspace_include_scripts is True
+    assert loaded.workspace_filter_pattern == "*"
+    assert loaded.workspace_auto_analyze_on_open is False
+    assert loaded.workspace_lua_dialect == "4.0"
     assert loaded.ini_format_preset == FormatPreset.PRESERVE.value
     assert IniFormatOptionsSpec.from_dict(loaded.ini_format_options) == (
         IniFormatOptionsSpec()

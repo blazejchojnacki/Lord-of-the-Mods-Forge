@@ -57,6 +57,8 @@ class PreferencesResult:
         Whether closing the window prompts when user operations are running.
     safe_extraction : bool, default=True
         Whether directory extractions use transactional safe mode with rollback.
+    workspace_auto_analyze_on_open : bool, default=False
+        Whether opening a workspace automatically starts indexing/diagnostics.
     """
 
     theme: str
@@ -64,6 +66,7 @@ class PreferencesResult:
     preview_max_hex_bytes: int
     confirm_exit_with_active_jobs: bool
     safe_extraction: bool = True
+    workspace_auto_analyze_on_open: bool = False
 
 
 def _clamp_kib(num_bytes: int, min_bytes: int, max_bytes: int) -> int:
@@ -102,6 +105,7 @@ class PreferencesDialog(QDialog):
             preview_max_hex_bytes=settings.preview_max_hex_bytes,
             confirm_exit_with_active_jobs=settings.confirm_exit_with_active_jobs,
             safe_extraction=settings.safe_extraction,
+            workspace_auto_analyze_on_open=settings.workspace_auto_analyze_on_open,
         )
 
     @property
@@ -130,6 +134,11 @@ class PreferencesDialog(QDialog):
         return self._safe_extraction_checkbox
 
     @property
+    def auto_analyze_checkbox(self) -> QCheckBox:
+        """Checkbox controlling automatic workspace analysis on open."""
+        return self._auto_analyze_checkbox
+
+    @property
     def button_box(self) -> QDialogButtonBox:
         """Dialog button box containing OK, Cancel, and Restore Defaults."""
         return self._button_box
@@ -151,6 +160,7 @@ class PreferencesDialog(QDialog):
             preview_max_hex_bytes=self._hex_limit_spin.value() * _BYTES_PER_KIB,
             confirm_exit_with_active_jobs=self._confirm_exit_checkbox.isChecked(),
             safe_extraction=self._safe_extraction_checkbox.isChecked(),
+            workspace_auto_analyze_on_open=self._auto_analyze_checkbox.isChecked(),
         )
 
     def restore_defaults(self) -> None:
@@ -161,6 +171,7 @@ class PreferencesDialog(QDialog):
             preview_max_hex_bytes=DEFAULT_PREVIEW_MAX_HEX_BYTES,
             confirm_exit_with_active_jobs=True,
             safe_extraction=True,
+            workspace_auto_analyze_on_open=False,
         )
 
     def _build_ui(self) -> None:
@@ -222,6 +233,10 @@ class PreferencesDialog(QDialog):
             "(rollback on cancel or error)",
             self,
         )
+        self._auto_analyze_checkbox = QCheckBox(
+            "Auto-analyze workspaces on open",
+            self,
+        )
 
         form.addRow("Theme:", self._theme_combo)
         form.addRow("Text preview limit:", text_row)
@@ -240,6 +255,7 @@ class PreferencesDialog(QDialog):
         root_layout.addLayout(form)
         root_layout.addWidget(self._confirm_exit_checkbox)
         root_layout.addWidget(self._safe_extraction_checkbox)
+        root_layout.addWidget(self._auto_analyze_checkbox)
         root_layout.addStretch(1)
         root_layout.addWidget(self._button_box)
 
@@ -251,6 +267,7 @@ class PreferencesDialog(QDialog):
         preview_max_hex_bytes: int,
         confirm_exit_with_active_jobs: bool,
         safe_extraction: bool,
+        workspace_auto_analyze_on_open: bool,
     ) -> None:
         """Populate form widgets from explicit preference values."""
         index = self._theme_combo.findData(theme.strip().lower())
@@ -274,6 +291,7 @@ class PreferencesDialog(QDialog):
 
         self._confirm_exit_checkbox.setChecked(confirm_exit_with_active_jobs)
         self._safe_extraction_checkbox.setChecked(safe_extraction)
+        self._auto_analyze_checkbox.setChecked(workspace_auto_analyze_on_open)
 
     @Slot(int)
     def _on_text_limit_changed(self, kib_value: int) -> None:

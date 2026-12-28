@@ -24,6 +24,7 @@ from .format_options import (
     IniFormatOptionsSpec,
     StrFormatOptionsSpec,
 )
+from .workspace import AVAILABLE_LUA_DIALECTS, DEFAULT_LUA_DIALECT
 
 logger = logging.getLogger("lotm_forge.core.settings")
 
@@ -36,6 +37,7 @@ DEFAULT_PREVIEW_MAX_HEX_BYTES = 4_096  # 4 KiB
 MAX_PREVIEW_MAX_HEX_BYTES = 1_048_576  # 1 MiB
 _VALID_THEMES = frozenset({"dark", "light"})
 _VALID_PRESETS = frozenset({FormatPreset.PRESERVE.value, FormatPreset.CANONICAL.value})
+_VALID_LUA_DIALECTS = frozenset(version for version, _label in AVAILABLE_LUA_DIALECTS)
 
 
 def get_app_data_dir() -> Path:
@@ -90,6 +92,8 @@ class AppSettings:
         Recently opened overlay directory paths ordered from most to least recent.
     recent_config_files : list[str]
         Recently opened `.ini`/`.inc`/`.str` config paths ordered most-recent first.
+    recent_workspaces : list[str]
+        Recently opened mod workspace directories ordered most-recent first.
     last_open_dir : str
         Last directory used in the Open Archive dialog.
     last_extract_dir : str
@@ -108,6 +112,16 @@ class AppSettings:
         Last directory used when opening a standalone `.ini`/`.inc`/`.str` file.
     last_config_save_dir : str
         Last directory used when saving or copying a config file.
+    last_workspace_dir : str
+        Last directory chosen when opening a mod workspace folder.
+    workspace_include_scripts : bool
+        Whether workspace diagnostics scan embedded and standalone Lua scripts.
+    workspace_filter_pattern : str
+        Default glob pattern restricting workspace indexing and analysis.
+    workspace_auto_analyze_on_open : bool
+        Whether newly opened workspaces start indexing automatically.
+    workspace_lua_dialect : str
+        Lua dialect version string used by workspace indexing and diagnostics.
     ini_format_preset : str
         Active INI/INC format preset identifier (``"preserve"`` or ``"canonical"``).
     ini_format_options : IniFormatOptionsSpec
@@ -134,6 +148,7 @@ class AppSettings:
     recent_files: list[str] = field(default_factory=list)
     recent_overlays: list[str] = field(default_factory=list)
     recent_config_files: list[str] = field(default_factory=list)
+    recent_workspaces: list[str] = field(default_factory=list)
     last_open_dir: str = ""
     last_extract_dir: str = ""
     last_pack_source_dir: str = ""
@@ -143,6 +158,11 @@ class AppSettings:
     last_patch_output_dir: str = ""
     last_config_open_dir: str = ""
     last_config_save_dir: str = ""
+    last_workspace_dir: str = ""
+    workspace_include_scripts: bool = True
+    workspace_filter_pattern: str = "*"
+    workspace_auto_analyze_on_open: bool = False
+    workspace_lua_dialect: str = DEFAULT_LUA_DIALECT
     ini_format_preset: str = FormatPreset.PRESERVE.value
     ini_format_options: IniFormatOptionsSpec = field(
         default_factory=IniFormatOptionsSpec,
@@ -246,6 +266,36 @@ class AppSettings:
         key = os.path.normcase(str(Path(file_path)))
         self.recent_config_files = [
             p for p in self.recent_config_files if os.path.normcase(p) != key
+        ]
+
+    def add_recent_workspace(self, dir_path: str | os.PathLike[str]) -> None:
+        """
+        Insert a workspace directory path at the front of `recent_workspaces`.
+
+        Deduplicates case-insensitively and caps at `MAX_RECENT_FILES`.
+
+        Parameters
+        ----------
+        dir_path : str | os.PathLike[str]
+            Path to the mod workspace directory that was opened.
+        """
+        normalized = str(Path(dir_path))
+        key = os.path.normcase(normalized)
+        filtered = [p for p in self.recent_workspaces if os.path.normcase(p) != key]
+        self.recent_workspaces = [normalized, *filtered][:MAX_RECENT_FILES]
+
+    def remove_recent_workspace(self, dir_path: str | os.PathLike[str]) -> None:
+        """
+        Remove a directory path from `recent_workspaces` if present.
+
+        Parameters
+        ----------
+        dir_path : str | os.PathLike[str]
+            Workspace directory path to remove from the list.
+        """
+        key = os.path.normcase(str(Path(dir_path)))
+        self.recent_workspaces = [
+            p for p in self.recent_workspaces if os.path.normcase(p) != key
         ]
 
 
@@ -360,11 +410,22 @@ class SettingsStore:
         )
         if ini_preset not in _VALID_PRESETS:
             ini_preset = FormatPreset.PRESERVE.value
+        ws_filter = _coerce_str(payload, "workspace_filter_pattern", "*").strip()
+        if not ws_filter:
+            ws_filter = "*"
+        ws_lua_dialect = _coerce_str(
+            payload,
+            "workspace_lua_dialect",
+            DEFAULT_LUA_DIALECT,
+        ).strip()
+        if ws_lua_dialect not in _VALID_LUA_DIALECTS:
+            ws_lua_dialect = DEFAULT_LUA_DIALECT
 
         return AppSettings(
             recent_files=_coerce_recent_paths(payload, "recent_files"),
             recent_overlays=_coerce_recent_paths(payload, "recent_overlays"),
             recent_config_files=_coerce_recent_paths(payload, "recent_config_files"),
+            recent_workspaces=_coerce_recent_paths(payload, "recent_workspaces"),
             last_open_dir=_coerce_str(payload, "last_open_dir", ""),
             last_extract_dir=_coerce_str(payload, "last_extract_dir", ""),
             last_pack_source_dir=_coerce_str(payload, "last_pack_source_dir", ""),
@@ -374,6 +435,19 @@ class SettingsStore:
             last_patch_output_dir=_coerce_str(payload, "last_patch_output_dir", ""),
             last_config_open_dir=_coerce_str(payload, "last_config_open_dir", ""),
             last_config_save_dir=_coerce_str(payload, "last_config_save_dir", ""),
+            last_workspace_dir=_coerce_str(payload, "last_workspace_dir", ""),
+            workspace_include_scripts=_coerce_bool(
+                payload,
+                "workspace_include_scripts",
+                True,
+            ),
+            workspace_filter_pattern=ws_filter,
+            workspace_auto_analyze_on_open=_coerce_bool(
+                payload,
+                "workspace_auto_analyze_on_open",
+                False,
+            ),
+            workspace_lua_dialect=ws_lua_dialect,
             ini_format_preset=ini_preset,
             ini_format_options=IniFormatOptionsSpec.from_dict(
                 payload.get("ini_format_options"),

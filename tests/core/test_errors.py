@@ -32,6 +32,7 @@ from lotm.ini import (
 from lotm.ini import (
     IniSecurityError as LotmIniSecurityError,
 )
+from lotm.lua import LuaError as LotmLuaError
 from lotm.strings import (
     StrAmbiguousMatchError,
 )
@@ -46,6 +47,10 @@ from lotm.strings import (
 )
 from lotm.strings import (
     StrSecurityError as LotmStrSecurityError,
+)
+from lotm.workspace import (
+    WorkspaceCancelledError,
+    WorkspaceDocumentsReleasedError,
 )
 
 from lotm_forge.core.errors import (
@@ -67,9 +72,11 @@ from lotm_forge.core.errors import (
     StrParseForgeError,
     StrSecurityForgeError,
     StrValidationError,
+    WorkspaceError,
     raise_translated_archive_error,
     raise_translated_ini_error,
     raise_translated_str_error,
+    raise_translated_workspace_error,
 )
 
 
@@ -218,4 +225,51 @@ def test_translate_maps_str_exceptions(
         raise_translated_str_error(source_exc, "load STR")
     assert exc_info.value.__cause__ is source_exc
     assert "load STR" in exc_info.value.user_message
+    assert exc_info.value.detail == str(source_exc)
+
+
+def test_translate_workspace_passes_through_existing_forge_error() -> None:
+    original = WorkspaceError("Bad workspace", "details")
+    with pytest.raises(WorkspaceError) as exc_info:
+        raise_translated_workspace_error(original, "index workspace")
+    assert exc_info.value is original
+
+
+def test_translate_workspace_cancelled_flag_maps_to_operation_cancelled() -> None:
+    native = RuntimeError("callback stopped")
+    with pytest.raises(OperationCancelledError) as exc_info:
+        raise_translated_workspace_error(
+            native,
+            "analyze workspace",
+            was_cancelled=True,
+        )
+    assert exc_info.value.__cause__ is native
+    assert "analyze workspace" in exc_info.value.user_message
+
+
+@pytest.mark.parametrize(
+    ("source_exc", "expected_type"),
+    [
+        (WorkspaceCancelledError("user cancelled"), OperationCancelledError),
+        (BigCancelledError("big cancel"), OperationCancelledError),
+        (WorkspaceDocumentsReleasedError("released"), WorkspaceError),
+        (FileNotFoundError("missing dir"), WorkspaceError),
+        (NotADirectoryError("not a dir"), WorkspaceError),
+        (BigArchiveError("archive closed"), WorkspaceError),
+        (LotmIniError("ini parse fail"), WorkspaceError),
+        (LotmStrError("str parse fail"), WorkspaceError),
+        (LotmLuaError("lua parse fail"), WorkspaceError),
+        (ValueError("bad filter"), WorkspaceError),
+        (OSError("disk error"), WorkspaceError),
+        (RuntimeError("unexpected"), WorkspaceError),
+    ],
+)
+def test_translate_maps_workspace_exceptions(
+    source_exc: Exception,
+    expected_type: type[ForgeError],
+) -> None:
+    with pytest.raises(expected_type) as exc_info:
+        raise_translated_workspace_error(source_exc, "index workspace")
+    assert exc_info.value.__cause__ is source_exc
+    assert "index workspace" in exc_info.value.user_message
     assert exc_info.value.detail == str(source_exc)

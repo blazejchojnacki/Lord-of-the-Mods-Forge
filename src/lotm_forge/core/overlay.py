@@ -9,9 +9,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
-import contextlib
 import os
-import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol, Self
@@ -27,7 +25,6 @@ from .errors import (
     ArchiveIOError,
     ArchiveNotFoundError,
     ArchiveValidationError,
-    OperationCancelledError,
     raise_translated_archive_error,
 )
 from .paths import resolve_path
@@ -37,7 +34,6 @@ from .session import (
     OverwriteEntryInfo,
     PreviewPayload,
     ProgressCallback,
-    ProgressInfo,
     _overwrite_to_info,
     _report_to_info,
 )
@@ -519,6 +515,10 @@ class BigOverlaySession:
         ArchiveNotFoundError
             If `entry_name` is missing or the destination parent directory does
             not exist.
+        ArchiveSecurityError
+            If extraction fails `lotm` path security validation.
+        ArchiveValidationError
+            If the destination path is invalid.
         OperationCancelledError
             If `progress_callback` returns ``False``.
         ArchiveIOError
@@ -532,75 +532,31 @@ class BigOverlaySession:
             )
 
         entry = self._resolve_entry(overlay, entry_name)
-        written = 0
         was_cancelled = False
-        progress_emitted = False
-        temp_path: Path | None = None
 
+        def on_progress(report: ProgressReport) -> bool:
+            nonlocal was_cancelled
+            if progress_callback is None:
+                return True
+            if not progress_callback(_report_to_info(report)):
+                was_cancelled = True
+                return False
+            return True
+
+        native_callback = on_progress if progress_callback is not None else None
         try:
-            with tempfile.NamedTemporaryFile(
-                mode="wb",
-                dir=dest_path.parent,
-                prefix=f".{dest_path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp_file:
-                temp_path = Path(tmp_file.name)
-
-                def on_chunk(chunk: memoryview) -> bool:
-                    nonlocal progress_emitted, was_cancelled, written
-                    tmp_file.write(chunk)
-                    written += len(chunk)
-                    if progress_callback is not None:
-                        progress_emitted = True
-                        info = ProgressInfo(
-                            entry_name=entry.name,
-                            bytes_transferred=written,
-                            file_size=entry.size,
-                            total_bytes_transferred=written,
-                            total_archive_size=entry.size,
-                        )
-                        if not progress_callback(info):
-                            was_cancelled = True
-                            return False
-                    return True
-
-                overlay.stream_entry(entry.name, on_chunk)
-                if was_cancelled:
-                    raise OperationCancelledError(
-                        f"Cancelled extracting '{entry.name}'.",
-                    )
-                if (
-                    entry.size == 0
-                    and progress_callback is not None
-                    and not progress_emitted
-                ):
-                    info = ProgressInfo(
-                        entry_name=entry.name,
-                        bytes_transferred=0,
-                        file_size=0,
-                        total_bytes_transferred=0,
-                        total_archive_size=0,
-                    )
-                    if not progress_callback(info):
-                        was_cancelled = True
-                        raise OperationCancelledError(
-                            f"Cancelled extracting '{entry.name}'.",
-                        )
-                tmp_file.flush()
-            os.replace(temp_path, dest_path)
-            temp_path = None
+            return overlay.extract_entry_to_file(
+                entry.name,
+                dest_path,
+                progress_callback=native_callback,
+                atomic=True,
+            )
         except Exception as exc:
-            if temp_path is not None:
-                with contextlib.suppress(OSError):
-                    temp_path.unlink(missing_ok=True)
             raise_translated_archive_error(
                 exc,
                 f"extract '{entry_name}'",
                 was_cancelled=was_cancelled,
             )
-
-        return written
 
     def extract(
         self,

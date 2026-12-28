@@ -108,6 +108,7 @@ from .settings import (
 )
 from .str_document import (
     MAX_STR_FILE_SIZE,
+    StrDiagnosticInfo,
     StrDocumentSession,
     StrEntrySnapshot,
     StrPreviewSnapshot,
@@ -177,6 +178,7 @@ __all__ = [
     "SettingsStore",
     "StagedEntry",
     "StagedPatchStore",
+    "StrDiagnosticInfo",
     "StrDocumentError",
     "StrDocumentSession",
     "StrEntrySnapshot",

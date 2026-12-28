@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from lotm.ini import MAX_INI_DEPTH
+from lotm.ini import MAX_INI_DEPTH, ChildDelimiterSpec
 
 from lotm_forge.core.ini_document import IniDocumentSession
 from lotm_forge.core.ini_schema import (
@@ -144,6 +144,75 @@ def test_allowed_child_delimiters_and_specs_cover_edge_cases() -> None:
     )
     assert any(
         spec.delimiter == "Draw" and spec.expects_equals for spec in object_specs
+    )
+
+    # Edge cases delegate cleanly to native allowed_child_specs.
+    assert (
+        validator.allowed_child_specs(
+            session.delimiters,
+            None,
+            (),
+            session.tree_root,
+        )
+        == ()
+    )
+    assert (
+        validator.allowed_child_specs(
+            session.delimiters,
+            session.active_group,
+            (99,),
+            session.tree_root,
+        )
+        == ()
+    )
+    assert (
+        validator.allowed_child_specs(
+            session.delimiters,
+            session.active_group,
+            (0, 0),
+            session.tree_root,
+        )
+        == ()
+    )
+    assert (
+        validator.allowed_child_specs(
+            session.delimiters,
+            session.active_group,
+            (),
+            session.tree_root,
+            start_level=99,
+        )
+        == ()
+    )
+
+    # Native parity check on L0, .inc start_level, and nested block.
+    def _spec_fields(
+        spec: AllowedDelimiterSpec | ChildDelimiterSpec,
+    ) -> tuple[str, str, bool, bool]:
+        return (
+            spec.raw_token,
+            spec.delimiter,
+            spec.expects_equals,
+            spec.is_structured_value,
+        )
+
+    group = session.delimiters[session.active_group]
+    assert tuple(_spec_fields(s) for s in root_specs) == tuple(
+        _spec_fields(s) for s in group.allowed_child_specs(None, level=0)
+    )
+    inc_specs = validator.allowed_child_specs(
+        session.delimiters,
+        session.active_group,
+        (),
+        session.tree_root,
+        start_level=1,
+    )
+    schema_lvl = group.first_schema_index_for_depth(1)
+    assert tuple(_spec_fields(s) for s in inc_specs) == tuple(
+        _spec_fields(s) for s in group.allowed_child_specs(None, level=schema_lvl)
+    )
+    assert tuple(_spec_fields(s) for s in object_specs) == tuple(
+        _spec_fields(s) for s in group.allowed_child_specs("Object")
     )
 
 

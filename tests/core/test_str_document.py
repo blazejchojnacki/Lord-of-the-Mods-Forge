@@ -177,10 +177,42 @@ def test_str_session_edits_rollback_comments_and_duplicates() -> None:
         session.move_entry(0, 99)
 
 
-def test_str_session_encoding_utf16_fallback_and_reload() -> None:
+def test_str_session_encoding_utf16_fallback_and_reload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     utf16_payload = b"\xff\xfe" + 'MISC:Title\r\n"Title"\r\nEND\r\n'.encode("utf-16-le")
     session = StrDocumentSession.from_bytes("utf16.str", utf16_payload)
+    assert session.has_bom is True
     assert session.line_ending == "\r\n"
+    assert session.entries[0].source_line == 1
+    assert session.entries[0].source_end_line == 3
+    assert session.diagnostics() == ()
+
+    utf16_out, warn_u16 = session.serialize_bytes()
+    assert warn_u16 is None
+    assert utf16_out.startswith(b"\xff\xfe")
+
+    be_session = StrDocumentSession.from_bytes(
+        "be.str",
+        b"\xfe\xff" + 'MISC:Title\r\n"Title"\r\nEND\r\n'.encode("utf-16-be"),
+    )
+    assert be_session.has_bom is True
+    be_out, warn_be = be_session.serialize_bytes()
+    assert warn_be is None
+    assert be_out.startswith(b"\xfe\xff")
+
+    bom_session = StrDocumentSession.from_bytes(
+        "bom.str",
+        b'\xef\xbb\xbfMISC:Title\n"Title"\nEND\n',
+    )
+    assert bom_session.has_bom is True
+    bom_out, warn_bom = bom_session.serialize_bytes()
+    assert warn_bom is None
+    assert bom_out.startswith(b"\xef\xbb\xbf")
+
+    lf_out, warn_lf = session.serialize_bytes(encoding="utf-8", line_ending="\n")
+    assert warn_lf is None
+    assert b"\r\n" not in lf_out
 
     session.edit_entry(
         0,
@@ -194,9 +226,19 @@ def test_str_session_encoding_utf16_fallback_and_reload() -> None:
     with pytest.raises(StrValidationError):
         session.serialize_bytes(encoding="bogus-encoding-xyz")
 
+    class _FailingValidateStrDoc:
+        def validate(self) -> list[object]:
+            raise OSError("str validate boom")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(session, "_doc", _FailingValidateStrDoc())
+        with pytest.raises(StrIOError, match=r"validate 'utf16\.str'"):
+            session.diagnostics()
+
     reloaded_bytes = b'GUI:Ok\n"OK"\nEND\n'
     session.reload_from_bytes(reloaded_bytes, update_original=True)
     assert session.original_bytes == reloaded_bytes
+    assert session.has_bom is False
     assert str(session.line_ending) == "\n"
     assert [e.full_key for e in session.entries] == ["GUI:Ok"]
 
@@ -212,6 +254,9 @@ def test_build_str_preview_snapshot_normal_and_truncated() -> None:
     assert full.entry_count == 3
     assert full.category_counts == (("CONTROLBAR", 1), ("OBJECT", 1), ("object", 1))
     assert full.duplicate_keys == ("OBJECT:GondorSoldier",)
+    assert any(d.code == "duplicate-key" for d in full.diagnostics)
+    assert full.entries[0].source_line > 0
+    assert full.entries[0].source_end_line >= full.entries[0].source_line
 
     trunc = build_str_preview_snapshot(
         "lotr.str",
@@ -300,6 +345,16 @@ def test_str_session_reclaim_retired_and_clear(
     cp_str_session.reclaim_retired()
     assert cp_str_session.source_encoding == "cp1252"
     assert cp_str_session.line_ending == "\r\n"
+
+    # UTF-16LE CRLF baseline bytes preserve CRLF even on a UTF-8 session.
+    u8_str_session = StrDocumentSession.from_bytes(
+        "u8.str",
+        b'MISC:Cafe\n"Cafe"\nEND\n',
+    )
+    assert u8_str_session.line_ending == "\n"
+    u16_crlf = b"\xff\xfe" + 'MISC:Cafe\r\n"Cafe"\r\nEND\r\n'.encode("utf-16-le")
+    u8_str_session.reclaim_retired(new_original_bytes=u16_crlf)
+    assert str(u8_str_session.line_ending) == "\r\n"
 
 
 def test_str_session_additional_bounds_and_error_translation(

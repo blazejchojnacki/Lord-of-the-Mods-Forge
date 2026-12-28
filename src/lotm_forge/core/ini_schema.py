@@ -149,9 +149,8 @@ def _optional_wrapper_delimiters(group: DelimiterGroup) -> frozenset[str]:
     wrappers: set[str] = set()
     for level_idx in group.optional_levels:
         if 0 <= level_idx < len(group):
-            for raw_token in group[level_idx]:
-                spec = parse_allowed_delimiter_token(raw_token)
-                if spec.delimiter:
+            for spec in group.allowed_child_specs(None, level=level_idx):
+                if spec.is_optional_wrapper and spec.delimiter:
                     wrappers.add(spec.delimiter.lower())
     return frozenset(wrappers)
 
@@ -241,14 +240,33 @@ class IniSchemaValidator:
         tuple[AllowedDelimiterSpec, ...]
             Parsed child block delimiter specifications.
         """
-        tokens = self.allowed_child_delimiters(
-            doc_delimiters,
-            active_group,
-            parent_path,
-            tree,
-            start_level=start_level,
+        group = _resolve_active_group(doc_delimiters, active_group)
+        if group is None:
+            return ()
+
+        parent_node = _resolve_node(tree, parent_path)
+        if parent_node is None:
+            return ()
+
+        if parent_path == ():
+            schema_level = group.first_schema_index_for_depth(max(0, start_level))
+            if schema_level >= len(group):
+                return ()
+            native_specs = group.allowed_child_specs(None, level=schema_level)
+        else:
+            if parent_node.kind != "block":
+                return ()
+            native_specs = group.allowed_child_specs(parent_node.delimiter)
+
+        return tuple(
+            AllowedDelimiterSpec(
+                raw_token=spec.raw_token,
+                delimiter=spec.delimiter,
+                expects_equals=spec.expects_equals,
+                is_structured_value=spec.is_structured_value,
+            )
+            for spec in native_specs
         )
-        return tuple(parse_allowed_delimiter_token(token) for token in tokens)
 
     def validate_move(
         self,

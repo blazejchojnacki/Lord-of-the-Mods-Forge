@@ -198,7 +198,7 @@ def test_main_window_shortcuts_recent_configs_drop_undo_group_and_theme(
         mime.setUrls(
             [QUrl.fromLocalFile(str(ini_file)), QUrl.fromLocalFile(str(str_file))]
         )
-        assert _extract_drop_targets(mime) == ([], [], [ini_file, str_file])
+        assert _extract_drop_targets(mime) == ([], [], [], [ini_file, str_file])
         drag = QDragEnterEvent(
             QPointF(5.0, 5.0),
             Qt.DropAction.CopyAction,

@@ -336,6 +336,7 @@ def test_archive_tab_context_menus_and_clipboard(
             "Extract File...",
             "Copy Virtual Path",
             "Extract All...",
+            "Analyze Workspace",
         }
         file_actions["Open in Editor..."].trigger()
         file_actions["Extract File..."].trigger()
@@ -382,12 +383,16 @@ def test_archive_tab_context_menus_and_clipboard(
             "Extract Folder...",
             "Copy Virtual Path",
             "Extract All...",
+            "Analyze Workspace",
         ]
+        assert tab.select_virtual_path("data/ini/weapon.ini") is True
+        assert tab.select_virtual_path("data/ini/missing.ini") is False
+        assert tab.select_virtual_path("") is False
 
         # Empty-area context menu.
         empty_menu = tab.build_context_menu(None)
         empty_labels = [a.text() for a in empty_menu.actions() if not a.isSeparator()]
-        assert empty_labels == ["Extract All..."]
+        assert empty_labels == ["Extract All...", "Analyze Workspace"]
 
         # Context menu slot invocation without opening a modal QMenu.
         built_nodes: list[TreeNode | None] = []

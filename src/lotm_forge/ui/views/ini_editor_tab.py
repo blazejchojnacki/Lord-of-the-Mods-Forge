@@ -18,7 +18,7 @@ from PySide6.QtCore import (
     Signal,
     Slot,
 )
-from PySide6.QtGui import QFontDatabase, QUndoStack
+from PySide6.QtGui import QFontDatabase, QTextCursor, QUndoStack
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -49,6 +49,7 @@ from lotm_forge.core.ini_document import (
     IniDocumentSession,
     IniNodeKind,
     IniNodeSnapshot,
+    IniTreeItem,
 )
 from lotm_forge.core.ini_schema import AllowedDelimiterSpec, NodePath
 from lotm_forge.core.pipeline import DiskOrigin, DocumentOrigin
@@ -135,12 +136,18 @@ class IniEditorTab(QWidget):
         Emitted with transient status bar updates.
     format_options_requested : Signal()
         Emitted when the user clicks 'Format Options...' in the editor toolbar.
+    find_references_requested : Signal(str, str, str)
+        Emitted with ``(kind, query, qualifier)`` to trace symbol references.
+    go_to_definition_requested : Signal(str, str, str)
+        Emitted with ``(kind, query, qualifier)`` to jump to a definition.
     """
 
     dirty_changed = Signal(bool)
     title_changed = Signal(str)
     status_message = Signal(str)
     format_options_requested = Signal()
+    find_references_requested = Signal(str, str, str)
+    go_to_definition_requested = Signal(str, str, str)
 
     def __init__(
         self,
@@ -545,12 +552,165 @@ class IniEditorTab(QWidget):
         proxy_idx = self._proxy_model.proxy_index_for_path(path)
         if not proxy_idx.isValid():
             return
+        parent = proxy_idx.parent()
+        while parent.isValid():
+            self._tree_view.expand(parent)
+            parent = parent.parent()
         flags = (
             QItemSelectionModel.SelectionFlag.ClearAndSelect
             | QItemSelectionModel.SelectionFlag.Rows
         )
         self._tree_view.selectionModel().setCurrentIndex(proxy_idx, flags)
         self._tree_view.scrollTo(proxy_idx)
+
+    def navigate_to_target(
+        self,
+        *,
+        node_path: tuple[int, ...] | None = None,
+        block_path: tuple[str, ...] = (),
+        line: int | None = None,
+        property_key: str | None = None,
+    ) -> bool:
+        """
+        Navigate the outline tree and preview editor to an indexed target.
+
+        Parameters
+        ----------
+        node_path : tuple[int, ...] | None, default=None
+            Exact AST node path preferred when still valid.
+        block_path : tuple[str, ...], default=()
+            Fallback delimiter/argument chain when `node_path` shifted after edits.
+        line : int | None, default=None
+            Optional 1-based source line used to scroll the formatted preview pane.
+        property_key : str | None, default=None
+            Optional child statement key matched beneath a resolved `block_path`.
+
+        Returns
+        -------
+        bool
+            ``True`` if a matching node was selected or preview line was scrolled.
+        """
+        resolved_path: NodePath | None = None
+        if node_path is not None:
+            try:
+                self._model.item_for_path(node_path)
+                resolved_path = node_path
+            except ForgeError:
+                resolved_path = None
+
+        if resolved_path is None and block_path:
+            resolved_path = self._find_path_by_block_path(
+                block_path,
+                property_key=property_key,
+            )
+
+        if resolved_path is None and line is not None and line > 0:
+            resolved_path = self._find_path_by_line(line)
+
+        if resolved_path is not None:
+            proxy_idx = self._proxy_model.proxy_index_for_path(resolved_path)
+            if not proxy_idx.isValid() and self._search_input.text():
+                self._search_input.clear()
+            self.select_path(resolved_path)
+
+        scrolled = False
+        if line is not None and line > 0:
+            doc = self._preview_editor.document()
+            if doc is not None:
+                block = doc.findBlockByLineNumber(max(0, line - 1))
+                if block.isValid():
+                    cursor = QTextCursor(block)
+                    self._preview_editor.setTextCursor(cursor)
+                    self._preview_editor.centerCursor()
+                    scrolled = True
+
+        return resolved_path is not None or scrolled
+
+    def _find_path_by_block_path(
+        self,
+        block_path: tuple[str, ...],
+        *,
+        property_key: str | None = None,
+    ) -> NodePath | None:
+        """Locate a node matching a case-insensitive block delimiter/args chain."""
+        tokens = tuple(part.strip().casefold() for part in block_path if part.strip())
+        if not tokens:
+            return None
+
+        def _matches_block(item: IniTreeItem, token: str) -> bool:
+            if item.kind != IniNodeKind.BLOCK:
+                return False
+            header = " ".join(part for part in (item.delimiter, *item.args) if part)
+            return (
+                item.delimiter.casefold() == token
+                or header.casefold() == token
+                or (bool(item.args) and " ".join(item.args).casefold() == token)
+            )
+
+        def _walk(parent_path: NodePath, remaining: tuple[str, ...]) -> NodePath | None:
+            parent_item = self._model.item_for_path(parent_path)
+            for row, child in enumerate(parent_item.children):
+                child_path = (*parent_path, row)
+                if child.kind != IniNodeKind.BLOCK:
+                    continue
+                if _matches_block(child, remaining[0]):
+                    next_remaining = remaining[1:]
+                    args_key = " ".join(child.args).casefold()
+                    if (
+                        len(remaining) >= 2
+                        and child.delimiter.casefold() == remaining[0]
+                        and args_key
+                        and args_key == remaining[1]
+                    ):
+                        next_remaining = remaining[2:]
+                    if not next_remaining:
+                        if property_key:
+                            key_cf = property_key.casefold()
+                            for c_row, sub in enumerate(child.children):
+                                if (
+                                    sub.kind == IniNodeKind.STATEMENT
+                                    and sub.label.casefold() == key_cf
+                                ):
+                                    return (*child_path, c_row)
+                        return child_path
+                    nested = _walk(child_path, next_remaining)
+                    if nested is not None:
+                        return nested
+                nested_any = _walk(child_path, remaining)
+                if nested_any is not None:
+                    return nested_any
+            return None
+
+        try:
+            return _walk((), tokens)
+        except ForgeError:
+            return None
+
+    def _find_path_by_line(self, line: int) -> NodePath | None:
+        """Locate the deepest node whose recorded line range covers `line`."""
+        best: tuple[int, NodePath] | None = None
+
+        def _walk(parent_path: NodePath) -> None:
+            nonlocal best
+            parent_item = self._model.item_for_path(parent_path)
+            for row, child in enumerate(parent_item.children):
+                child_path = (*parent_path, row)
+                start = getattr(child, "source_line", 0) or 0
+                if start == line:
+                    best = (0, child_path)
+                    return
+                if start > 0:
+                    dist = abs(start - line)
+                    if best is None or dist < best[0]:
+                        best = (dist, child_path)
+                if child.kind == IniNodeKind.BLOCK:
+                    _walk(child_path)
+
+        try:
+            _walk(())
+        except ForgeError:
+            return None
+        return best[1] if best is not None else None
 
     def build_context_menu(self, path: NodePath | None) -> QMenu:
         """
@@ -660,7 +820,91 @@ class IniEditorTab(QWidget):
             del_act.triggered.connect(
                 lambda _chk=False, p=path: self._delete_node(p),
             )
+            self._append_workspace_nav_actions(menu, path)
         return menu
+
+    def _append_workspace_nav_actions(self, menu: QMenu, path: NodePath) -> None:
+        """Append context-sensitive workspace navigation actions for `path`."""
+        try:
+            snap = self._session.snapshot_at(path)
+        except ForgeError:
+            return
+
+        if snap.kind == IniNodeKind.BLOCK:
+            target = " ".join(snap.args) or snap.delimiter
+            qualifier = snap.delimiter
+            if target:
+                menu.addSeparator()
+                act = menu.addAction("Find All References")
+                act.triggered.connect(
+                    lambda _chk=False, q=target, qual=qualifier: (
+                        self.find_references_requested.emit("construct", q, qual)
+                    ),
+                )
+        elif snap.kind == IniNodeKind.DEFINE:
+            parts = snap.text.strip().split()
+            macro = (
+                parts[1]
+                if len(parts) >= 2 and parts[0].lower() == "#define"
+                else (parts[0] if parts else "")
+            )
+            if macro:
+                menu.addSeparator()
+                act = menu.addAction("Find All References")
+                act.triggered.connect(
+                    lambda _chk=False, m=macro: self.find_references_requested.emit(
+                        "define",
+                        m,
+                        "",
+                    ),
+                )
+        elif snap.kind == IniNodeKind.INCLUDE:
+            raw_inc = snap.raw_path.strip().strip('"').strip("'")
+            if raw_inc:
+                menu.addSeparator()
+                open_act = menu.addAction("Open Included File")
+                open_act.triggered.connect(
+                    lambda _chk=False, p=raw_inc: self.go_to_definition_requested.emit(
+                        "include",
+                        p,
+                        "",
+                    ),
+                )
+                refs_act = menu.addAction("Find All References")
+                refs_act.triggered.connect(
+                    lambda _chk=False, p=raw_inc: self.find_references_requested.emit(
+                        "include",
+                        p,
+                        "",
+                    ),
+                )
+        elif snap.kind == IniNodeKind.STATEMENT:
+            tokens = [
+                tok.strip(",;\"'") for tok in snap.value.split() if tok.strip(",;\"'")
+            ]
+            # Pick the most likely construct reference token (skip slot keywords).
+            candidate = next(
+                (
+                    tok
+                    for tok in tokens
+                    if tok.upper() not in {"PRIMARY", "SECONDARY", "TERTIARY"}
+                ),
+                "",
+            )
+            if candidate:
+                menu.addSeparator()
+                def_act = menu.addAction("Go to Definition")
+                def_act.triggered.connect(
+                    lambda _chk=False, c=candidate: (
+                        self.go_to_definition_requested.emit("construct", c, "")
+                    ),
+                )
+                refs_act = menu.addAction("Find All References")
+                refs_act.triggered.connect(
+                    lambda _chk=False, c=candidate: self.find_references_requested.emit(
+                        "construct", c, ""
+                    ),
+                )
 
     def _build_ui(self) -> None:
         """Construct the toolbar, diagnostics banner, and 3-pane AST splitter."""

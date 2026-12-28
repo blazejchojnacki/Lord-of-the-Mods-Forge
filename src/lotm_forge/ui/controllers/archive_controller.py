@@ -520,16 +520,25 @@ class ArchiveController(QObject):
         self.log_message.emit(f"Packing '{src_path}' into: {out_path}", "INFO")
         return handle
 
-    def prompt_and_pack_directory(self) -> JobHandle | None:
+    def prompt_and_pack_directory(
+        self,
+        *,
+        initial_source_dir: str | os.PathLike[str] | None = None,
+    ) -> JobHandle | None:
         """
         Open `PackDirectoryDialog` and submit a packing job if accepted.
+
+        Parameters
+        ----------
+        initial_source_dir : str | os.PathLike[str] | None, default=None
+            Optional directory path pre-filling the source field.
 
         Returns
         -------
         JobHandle | None
             Submitted `PackDirectoryJob` handle, or ``None`` if cancelled.
         """
-        request = self.prompt_pack_request()
+        request = self.prompt_pack_request(initial_source_dir=initial_source_dir)
         if request is None:
             return None
         return self.pack_directory(
@@ -572,10 +581,19 @@ class ArchiveController(QObject):
         )
         return Path(selected) if selected else None
 
-    def prompt_pack_request(self) -> PackRequest | None:
+    def prompt_pack_request(
+        self,
+        *,
+        initial_source_dir: str | os.PathLike[str] | None = None,
+    ) -> PackRequest | None:
         """Display `PackDirectoryDialog` and return validated pack parameters."""
+        source_dir = (
+            str(initial_source_dir)
+            if initial_source_dir is not None
+            else self._settings.last_pack_source_dir
+        )
         dialog = PackDirectoryDialog(
-            initial_source_dir=self._settings.last_pack_source_dir,
+            initial_source_dir=source_dir,
             initial_output_dir=self._settings.last_pack_output_dir,
             parent=self._dialog_parent,
         )

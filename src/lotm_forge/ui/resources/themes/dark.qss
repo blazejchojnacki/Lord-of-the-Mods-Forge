@@ -337,3 +337,49 @@ QLabel#strDuplicateBadge {
     color: #f4d28b;
     font-weight: 600;
 }
+
+QDockWidget#problemsDock, QDockWidget#referencesDock {
+    color: #dfe1e5;
+}
+
+QFrame#staleIndexBanner {
+    background-color: #3d311a;
+    border: 1px solid #8a6d2b;
+    border-radius: 4px;
+}
+
+QFrame#staleIndexBanner QLabel {
+    background-color: transparent;
+    color: #f2cf7e;
+}
+
+QFrame#duplicateChainPane {
+    background-color: #25272b;
+    border: 1px solid #393b40;
+    border-radius: 4px;
+}
+
+QFrame#duplicateChainPane QLabel {
+    background-color: transparent;
+    color: #dfe1e5;
+}
+
+QPushButton#problemChipButton {
+    background-color: #2b2d30;
+    border: 1px solid #45484f;
+    border-radius: 10px;
+    padding: 2px 9px;
+    color: #c5cad3;
+}
+
+QPushButton#problemChipButton:hover {
+    background-color: #35383e;
+    border-color: #5b606b;
+}
+
+QPushButton#problemChipButton:checked {
+    background-color: #2d4466;
+    border-color: #4f79b8;
+    color: #e6f0ff;
+    font-weight: 600;
+}

@@ -6,7 +6,7 @@ Architectural and feature roadmap for **Lord of the Mods Forge (`lotm-forge`)**,
 
 Every upcoming milestone preserves the three-layer architecture established in v0.1.0:
 
-1. **`src/lotm_forge/core/` (Pure Python, zero Qt imports):** Protocol-based facades over public `lotm` packages (`lotm.big`, `lotm.ini`, `lotm.strings`, `lotm.pipeline`, `lotm.workspace`, and future `lotm.lua`), frozen `slots=True` snapshots, `ForgeError` translation, `core/paths.py`, and `WritePathGuard` multi-path lease safety.
+1. **`src/lotm_forge/core/` (Pure Python, zero Qt imports):** Protocol-based facades over public `lotm` packages (`lotm.big`, `lotm.ini`, `lotm.strings`, `lotm.pipeline`, `lotm.workspace`, and `lotm.lua`), frozen `slots=True` snapshots, `ForgeError` translation, `core/paths.py`, and `WritePathGuard` multi-path lease safety.
 2. **`src/lotm_forge/workers/` (Qt concurrency boundary):** All native `lotm` I/O, diffing, parsing, formatting, indexing, and repacking run inside `BaseJob` subclasses via `JobManager` with `_SessionLease` handle protection, `JobCategory` (`USER` vs. `BACKGROUND`), `CancelToken`, and throttled progress.
 3. **`src/lotm_forge/ui/` (PySide6 Widgets shell):** Thin `MainWindow` shell delegating workflows to dedicated `ui/controllers/` classes, virtualized `QAbstractItemModel` / `QSortFilterProxyModel` views verified with `qtmodeltester`, pluggable `BasePreviewWidget` viewers in `PreviewRegistry`, and dual-theme legibility (dark QSS + default Fusion light).
 
@@ -48,9 +48,9 @@ Every upcoming milestone preserves the three-layer architecture established in v
 
 ---
 
-## v0.4.0 — Workspace Intelligence & Cross-File Diagnostics
+## v0.4.0 — Workspace Intelligence & Cross-File Diagnostics (In Progress)
 
-- **Powered by:** `lotm.workspace` (`WorkspaceSource`, `WorkspaceIndex`, `PreprocessorIndex`, `index_workspace`, `trace_construct_usage`, `trace_str_usage`, `analyze_workspace`, `WorkspaceDiagnosticReport`).
+- **Powered by:** `lotm == 0.10.0` `lotm.workspace` (`WorkspaceSource`, `WorkspaceIndex`, `PreprocessorIndex`, `index_workspace`, `trace_construct_usage`, `trace_str_usage`, `analyze_workspace`, `WorkspaceDiagnosticReport`).
 - **Core & Workers:**
   - `WorkspaceIndexService` and background `IndexWorkspaceJob` / `AnalyzeWorkspaceJob` / `TraceUsageJob` supporting disk mod roots, single `.big` archives, and `BigOverlay` load-order stacks.
 - **UI (`ui/`):**
@@ -61,7 +61,7 @@ Every upcoming milestone preserves the three-layer architecture established in v
 
 ## v0.5.0 — SAGE Lua Workbench
 
-- **Powered by:** Upcoming `lotm.lua` (`LuaFormatOptions`, `LuaDiagnostic`, `LuaScriptWarning`, `format_lua`, `validate_lua`, and `lotm.ini.IniFormatOptions.format_scripts`).
+- **Powered by:** `lotm.lua` (available in `lotm == 0.10.0`: `LuaFormatOptions`, `LuaLintOptions`, `LuaScriptWarning`, `LuaInspectionReport`, `format_lua`, `validate_lua`, `lint_lua`, and `lotm.ini.IniFormatOptions.format_scripts`).
 - **Scope:**
   - Dedicated previewer and structured editor for standalone `.lua` scripts (`data/scripts/*.lua`) and inline `BeginScript ... EndScript` blocks inside `.ini`/`.inc` files.
   - Non-blocking `LuaScriptWarning` diagnostics surfaced in the Problems dock with line/column highlights and safe fallback formatting.
@@ -71,7 +71,7 @@ Every upcoming milestone preserves the three-layer architecture established in v
 
 ## v0.6.0+ — Binary Asset Viewers
 
-- **Powered by:** Future `lotm` binary format parsers (implemented after `lotm.lua`).
+- **Powered by:** Future `lotm` binary format parsers (planned after the `lotm.lua` workbench track).
 - **Scope:**
   - Pluggable `BasePreviewWidget` subclasses registered via `PreviewRegistry` with configurable byte caps:
     - Texture viewer for `.dds` (DXT1/DXT3/DXT5) and `.tga` with alpha-channel toggle and PNG export.

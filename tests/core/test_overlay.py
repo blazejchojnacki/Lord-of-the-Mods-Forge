@@ -1,6 +1,6 @@
 """
 @file tests/core/test_overlay.py
-@brief Unit and lotm 0.8.0 contract tests for BigOverlaySession.
+@brief Unit and contract tests for BigOverlaySession.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods Forge (lotm-forge) project.

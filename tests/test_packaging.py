@@ -9,11 +9,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
+import importlib.metadata
 import importlib.util
 import io
 import os
 import subprocess
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 from types import ModuleType
@@ -21,7 +23,7 @@ from typing import Any
 
 import pytest
 
-from lotm_forge import APP_NAME, APP_SHORT_NAME, __version__
+from lotm_forge import APP_NAME, APP_SHORT_NAME, __version__, _resolve_version
 
 _SCRIPT_PATH = Path(__file__).resolve().parent.parent / "packaging" / "build_nuitka.py"
 _MODULE_NAME = "_lotm_forge_build_nuitka"
@@ -127,6 +129,7 @@ def test_build_nuitka_command_variants(tmp_path: Path) -> None:
     assert "--enable-plugin=pyside6" in cmd
     assert "--include-package=lotm" in cmd
     assert "--include-package=lotm_forge" in cmd
+    assert f"--include-distribution-metadata={APP_SHORT_NAME}" in cmd
     assert "--include-package-data=lotm_forge.ui.resources.themes:*.qss" in cmd
     assert "--include-package-data=lotm_forge.ui.resources.icons:*.ico" in cmd
     assert f"--output-dir={out_dir}" in cmd
@@ -457,3 +460,39 @@ def test_resolve_icon_path_defaults_and_override(
 
     default_icon.write_bytes(b"\x00\x00\x01\x00")
     assert build_nuitka.resolve_icon_path(None) == default_icon
+
+
+def test_package_version_reads_pyproject_with_metadata_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import lotm_forge
+
+    pyproject_path = Path(__file__).resolve().parent.parent / "pyproject.toml"
+    payload = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    assert __version__ == payload["project"]["version"]
+    assert _resolve_version() == payload["project"]["version"]
+
+    # When pyproject.toml is absent or mismatches, fall back to installed metadata.
+    monkeypatch.setattr(
+        lotm_forge, "__file__", str(tmp_path / "src" / "a" / "__init__.py")
+    )
+    monkeypatch.setattr(
+        importlib.metadata,
+        "version",
+        lambda name: f"meta-{name}",
+    )
+    assert _resolve_version() == f"meta-{APP_SHORT_NAME}"
+
+    wrong_pyproject = tmp_path / "pyproject.toml"
+    wrong_pyproject.write_text(
+        '[project]\nname = "other"\nversion = "9.9.9"\n', encoding="utf-8"
+    )
+    assert _resolve_version() == f"meta-{APP_SHORT_NAME}"
+
+    no_version_pyproject = tmp_path / "pyproject.toml"
+    no_version_pyproject.write_text(
+        f'[project]\nname = "{APP_SHORT_NAME}"\n',
+        encoding="utf-8",
+    )
+    assert _resolve_version() == f"meta-{APP_SHORT_NAME}"

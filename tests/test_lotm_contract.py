@@ -1,6 +1,6 @@
 """
 @file tests/test_lotm_contract.py
-@brief Thin integration smoke test verifying the PyPI lotm 0.8.0 API contract.
+@brief Thin integration smoke test verifying the lotm API contract.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods Forge (lotm-forge) project.

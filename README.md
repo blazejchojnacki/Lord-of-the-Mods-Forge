@@ -12,7 +12,7 @@ Desktop modding workbench for EA *The Battle for Middle-earth* games, built with
 
 `lotm-forge` is designed as a modern, safe desktop replacement for legacy BIG archive tools such as FinalBIG, while serving as a modular foundation for broader BFME modding workflows powered by the C++20 `lotm` library.
 
-### Current Scope (v0.3.0 — BIG Archive, Overlay, Diff & INI/INC/STR Workbench)
+### Current Scope (v0.4.0 In Progress — BIG Archive, Overlay, Diff & INI/INC/STR Workbench)
 
 - **Archive Explorer:** Open and browse EA BIG4 (`.big`) archives in multi-tab workspaces through a sorted virtual directory tree with aggregated folder sizes, drag-and-drop support, Recent Files history, and live recursive substring/glob search.
 - **Structured INI / INC / STR Workbench (`lotm.ini`, `lotm.strings`, `lotm.pipeline`):**
@@ -32,7 +32,7 @@ Desktop modding workbench for EA *The Battle for Middle-earth* games, built with
 See [ROADMAP.md](docs/ROADMAP.md) for the full versioned specification:
 
 - **v0.4.0 — Workspace Intelligence & Diagnostics:** Cross-file `#include`/`#define` exploration, construct and `.str` reference tracing, and SAGE diagnostics via `lotm.workspace`.
-- **v0.5.0 — SAGE Lua Workbench:** Standalone `.lua` and embedded `BeginScript ... EndScript` validation and formatting via upcoming `lotm.lua`.
+- **v0.5.0 — SAGE Lua Workbench:** Standalone `.lua` and embedded `BeginScript ... EndScript` validation and formatting via `lotm.lua`.
 - **v0.6.0+ — Binary Asset Viewers:** Extension-registered previews for `.dds`/`.tga`, `.map`, and `.w3d` assets.
 
 ## Architecture
@@ -76,7 +76,7 @@ For end users on Windows 10 / 11 (x64) without a Python environment:
 
 - Windows 10 / 11 (x64)
 - Python 3.12+
-- `lord-of-the-mods == 0.8.0` (installed from PyPI; each `lotm-forge` release pins an exact tested `lotm` version)
+- `lord-of-the-mods == 0.10.0` (installed from PyPI; each `lotm-forge` release pins an exact tested `lotm` version)
 - `PySide6-Essentials >= 6.10.0`
 
 ## Development Installation

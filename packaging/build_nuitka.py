@@ -212,6 +212,7 @@ def build_nuitka_command(config: BuildConfig) -> list[str]:
         "--enable-plugin=pyside6",
         "--include-package=lotm",
         "--include-package=lotm_forge",
+        f"--include-distribution-metadata={APP_SHORT_NAME}",
         "--include-package-data=lotm_forge.ui.resources.themes:*.qss",
         "--include-package-data=lotm_forge.ui.resources.icons:*.ico",
         "--assume-yes-for-downloads",

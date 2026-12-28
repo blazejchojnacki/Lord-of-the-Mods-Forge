@@ -18,6 +18,7 @@ from pathlib import Path
 from lotm.strings import (
     DEFAULT_END,
     MAX_STR_FILE_SIZE,
+    StrDiagnostic,
     StrDocument,
     StrEntry,
     parse_str,
@@ -32,11 +33,36 @@ from .errors import (
 from .format_options import (
     LineEnding,
     StrFormatOptionsSpec,
-    apply_line_ending,
-    detect_line_ending,
-    encode_document_text,
+    detect_baseline_line_ending,
+    normalize_line_ending,
 )
 from .paths import read_bounded_disk_bytes
+
+
+@dataclass(frozen=True, slots=True)
+class StrDiagnosticInfo:
+    """
+    Immutable diagnostic snapshot converted from `lotm.strings.StrDiagnostic`.
+
+    Attributes
+    ----------
+    message : str
+        Human-readable diagnostic description.
+    severity : str
+        Severity level (``"error"`` or ``"warning"``).
+    line : int
+        1-based source line number (``0`` for synthetic entries).
+    column : int
+        1-based source column number.
+    code : str
+        Machine-readable diagnostic code (e.g., ``"duplicate-key"``).
+    """
+
+    message: str
+    severity: str
+    line: int
+    column: int
+    code: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +86,10 @@ class StrEntrySnapshot:
         Closing keyword token for the entry.
     end_comment : str, default=""
         Inline comment on the closing keyword line.
+    source_line : int, default=0
+        1-based opening line number from the last parse.
+    source_end_line : int, default=0
+        1-based closing line number from the last parse.
     """
 
     category: str
@@ -69,6 +99,8 @@ class StrEntrySnapshot:
     header_comment: str = ""
     end_token: str = DEFAULT_END
     end_comment: str = ""
+    source_line: int = 0
+    source_end_line: int = 0
 
     @property
     def full_key(self) -> str:
@@ -105,6 +137,8 @@ class StrPreviewSnapshot:
         Snapshot records for each `StrEntry` row.
     truncated : bool, default=False
         Whether the preview byte payload was truncated before parsing.
+    diagnostics : tuple[StrDiagnosticInfo, ...], default=()
+        Structured AST validation diagnostics from `StrDocument.validate()`.
     """
 
     file_name: str
@@ -118,6 +152,18 @@ class StrPreviewSnapshot:
     raw_text: str
     entries: tuple[StrEntrySnapshot, ...]
     truncated: bool = False
+    diagnostics: tuple[StrDiagnosticInfo, ...] = ()
+
+
+def _str_diagnostic_to_info(diag: StrDiagnostic) -> StrDiagnosticInfo:
+    """Convert a native `lotm.strings.StrDiagnostic` into `StrDiagnosticInfo`."""
+    return StrDiagnosticInfo(
+        message=diag.message,
+        severity=str(diag.severity),
+        line=diag.line,
+        column=diag.column,
+        code=diag.code,
+    )
 
 
 def _entry_to_snapshot(entry: StrEntry) -> StrEntrySnapshot:
@@ -130,6 +176,8 @@ def _entry_to_snapshot(entry: StrEntry) -> StrEntrySnapshot:
         header_comment=entry.header_comment,
         end_token=entry.end_token or DEFAULT_END,
         end_comment=entry.end_comment,
+        source_line=entry.source_line,
+        source_end_line=entry.source_end_line,
     )
 
 
@@ -220,6 +268,7 @@ def build_str_preview_snapshot(
         raw_text=raw_text,
         entries=entries,
         truncated=False,
+        diagnostics=session.diagnostics(),
     )
 
 
@@ -343,8 +392,7 @@ class StrDocumentSession:
         except Exception as exc:
             raise_translated_str_error(exc, f"parse '{name}'")
 
-        source_enc = doc.source_encoding or "utf-8"
-        line_ending = detect_line_ending(raw_bytes, source_enc)
+        line_ending = normalize_line_ending(doc.source_line_ending)
         baseline = original_bytes if original_bytes is not None else bytes(raw_bytes)
         return cls(
             name,
@@ -382,6 +430,31 @@ class StrDocumentSession:
     def line_ending(self) -> LineEnding:
         """Detected line ending style (``"\\r\\n"`` or ``"\\n"``)."""
         return self._line_ending
+
+    @property
+    def has_bom(self) -> bool:
+        """Whether the parsed source bytes carried a Unicode BOM prefix."""
+        return bool(self._doc.has_bom)
+
+    def diagnostics(self) -> tuple[StrDiagnosticInfo, ...]:
+        """
+        Run `StrDocument.validate()` and return immutable diagnostics.
+
+        Returns
+        -------
+        tuple[StrDiagnosticInfo, ...]
+            Structured parse errors and duplicate-key warnings.
+
+        Raises
+        ------
+        StrDocumentError
+            If native AST validation fails unexpectedly.
+        """
+        try:
+            native_diags = self._doc.validate()
+        except Exception as exc:
+            raise_translated_str_error(exc, f"validate '{self._name}'")
+        return tuple(_str_diagnostic_to_info(item) for item in native_diags)
 
     @property
     def original_bytes(self) -> bytes:
@@ -597,9 +670,10 @@ class StrDocumentSession:
         options: StrFormatOptionsSpec | None = None,
         *,
         encoding: str | None = None,
+        line_ending: LineEnding | None = None,
     ) -> tuple[bytes, str | None]:
         """
-        Render and encode the current `.str` AST preserving line endings.
+        Render and encode the current `.str` AST via native `StrDocument.to_bytes()`.
 
         Parameters
         ----------
@@ -607,6 +681,8 @@ class StrDocumentSession:
             Optional formatting rules applied during rendering.
         encoding : str | None, default=None
             Target encoding override; defaults to `source_encoding`.
+        line_ending : LineEnding | None, default=None
+            Target line ending override; defaults to `self.line_ending`.
 
         Returns
         -------
@@ -617,17 +693,21 @@ class StrDocumentSession:
         Raises
         ------
         StrValidationError
-            If `encoding` is not a recognized text codec.
+            If `encoding` is not a supported text codec.
         """
+        lotm_opts = options.to_lotm() if options is not None else None
         target_enc = encoding if encoding is not None else self.source_encoding
-        rendered = apply_line_ending(self.render(options), self._line_ending)
+        target_ending = line_ending if line_ending is not None else self._line_ending
         try:
-            return encode_document_text(rendered, target_enc)
-        except LookupError as exc:
-            raise StrValidationError(
-                f"Unsupported text encoding '{target_enc}'.",
-                str(exc),
-            ) from exc
+            result = self._doc.to_bytes(
+                lotm_opts,
+                encoding=target_enc,
+                line_ending=target_ending,
+                strict_encoding=False,
+            )
+        except Exception as exc:
+            raise_translated_str_error(exc, f"serialize '{self._name}'")
+        return result.data, result.warning
 
     def reload_from_bytes(
         self,
@@ -665,10 +745,7 @@ class StrDocumentSession:
         self._doc = fresh_doc
         if update_original:
             self._original_bytes = bytes(raw_bytes)
-            self._line_ending = detect_line_ending(
-                raw_bytes,
-                fresh_doc.source_encoding or "utf-8",
-            )
+            self._line_ending = normalize_line_ending(fresh_doc.source_line_ending)
         self._rebuild_index()
 
     def reclaim_retired(self, *, new_original_bytes: bytes | None = None) -> None:
@@ -679,6 +756,11 @@ class StrDocumentSession:
         ----------
         new_original_bytes : bytes | None, default=None
             Optional baseline bytes to retain (e.g., after a disk save).
+
+        Raises
+        ------
+        StrDocumentError
+            If native AST cloning fails unexpectedly.
         """
         try:
             cloned_doc = self._doc.clone()
@@ -687,7 +769,7 @@ class StrDocumentSession:
         self._doc = cloned_doc
         if new_original_bytes is not None:
             self._original_bytes = bytes(new_original_bytes)
-            self._line_ending = detect_line_ending(
+            self._line_ending = detect_baseline_line_ending(
                 new_original_bytes,
                 cloned_doc.source_encoding or "utf-8",
             )
@@ -700,6 +782,7 @@ class StrDocumentSession:
 
 __all__ = [
     "MAX_STR_FILE_SIZE",
+    "StrDiagnosticInfo",
     "StrDocumentSession",
     "StrEntrySnapshot",
     "StrFormatOptionsSpec",

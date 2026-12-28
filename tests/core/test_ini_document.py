@@ -26,9 +26,7 @@ from lotm_forge.core.errors import (
 from lotm_forge.core.format_options import (
     FormatPreset,
     IniFormatOptionsSpec,
-    apply_line_ending,
-    detect_line_ending,
-    encode_document_text,
+    detect_baseline_line_ending,
 )
 from lotm_forge.core.ini_document import (
     IniDocumentSession,
@@ -78,31 +76,72 @@ def test_format_options_spec_and_encoding_helpers() -> None:
         IniFormatOptionsSpec()
     )
 
-    assert detect_line_ending("A\r\nB\r\n".encode("utf-16-le"), "utf-16-le") == "\r\n"
-    assert detect_line_ending("A\r\nB\r\n".encode("utf-16-be"), "utf-16-be") == "\r\n"
-    assert detect_line_ending(b"A\nB\n", "utf-8") == "\n"
-    assert apply_line_ending("A\r\nB\nC", "\r\n") == "A\r\nB\r\nC"
-
-    utf16_le_bytes, warn_le = encode_document_text("Key = 1\r\n", "utf-16le")
+    # Native source_line_ending, has_bom, and default to_bytes() BOM preservation.
+    utf16_le_doc = IniDocumentSession.from_bytes(
+        "le.ini",
+        b"\xff\xfe" + "Object A\r\n    Key = 1\r\nEnd\r\n".encode("utf-16-le"),
+    )
+    assert utf16_le_doc.has_bom is True
+    assert utf16_le_doc.line_ending == "\r\n"
+    utf16_le_bytes, warn_le = utf16_le_doc.serialize_bytes()
     assert warn_le is None
     assert utf16_le_bytes.startswith(b"\xff\xfe")
-    assert utf16_le_bytes.decode("utf-16") == "Key = 1\r\n"
+    assert utf16_le_bytes.decode("utf-16").startswith("Object A\r\n")
 
-    utf16_be_bytes, warn_be = encode_document_text("Key = 1\r\n", "utf-16be")
+    utf16_be_doc = IniDocumentSession.from_bytes(
+        "be.ini",
+        b"\xfe\xff" + "Object A\r\n    Key = 1\r\nEnd\r\n".encode("utf-16-be"),
+    )
+    assert utf16_be_doc.has_bom is True
+    utf16_be_bytes, warn_be = utf16_be_doc.serialize_bytes()
     assert warn_be is None
     assert utf16_be_bytes.startswith(b"\xfe\xff")
 
-    bom_bytes, warn_bom = encode_document_text("Key = 1\n", "utf-8-sig")
+    bom_doc = IniDocumentSession.from_bytes(
+        "bom.ini",
+        b"\xef\xbb\xbfObject A\n    Key = 1\nEnd\n",
+    )
+    assert bom_doc.has_bom is True
+    assert bom_doc.line_ending == "\n"
+    bom_bytes, warn_bom = bom_doc.serialize_bytes()
     assert warn_bom is None
     assert bom_bytes.startswith(b"\xef\xbb\xbf")
 
-    fallback_bytes, warn_cp = encode_document_text("Hero = Glorfindel \u2605", "cp1252")
+    # BOM sniffing and LookupError fallback in detect_baseline_line_ending().
+    assert (
+        detect_baseline_line_ending(
+            b"\xff\xfe" + "Object A\r\nEnd\r\n".encode("utf-16-le"),
+            "utf-8",
+        )
+        == "\r\n"
+    )
+    assert detect_baseline_line_ending(b"A\r\nB\r\n", "bogus-codec-xyz") == "\r\n"
+
+    lf_override, warn_lf = utf16_le_doc.serialize_bytes(
+        encoding="utf-8",
+        line_ending="\n",
+    )
+    assert warn_lf is None
+    assert b"\r\n" not in lf_override
+
+    cp_doc = IniDocumentSession.from_bytes(
+        "cp.ini",
+        "Object Hero\r\n    DisplayName = Glorfindel\r\nEnd\r\n".encode("cp1252"),
+    )
+    assert cp_doc.has_bom is False
+    cp_doc.edit_statement(
+        (0, 0),
+        key="DisplayName",
+        value="Glorfindel \u2605",
+        has_equals=True,
+    )
+    fallback_bytes, warn_cp = cp_doc.serialize_bytes(encoding="cp1252")
     assert warn_cp is not None
     assert "cp1252" in warn_cp
-    assert fallback_bytes == "Hero = Glorfindel \u2605".encode("utf-8")
+    assert "Glorfindel \u2605".encode("utf-8") in fallback_bytes
 
-    with pytest.raises(LookupError):
-        encode_document_text("x", "not-a-real-codec-xyz")
+    with pytest.raises(IniValidationError):
+        cp_doc.serialize_bytes(encoding="not-a-real-codec-xyz")
 
 
 def test_ini_session_from_disk_and_pre_read_size_guard(
@@ -181,6 +220,91 @@ def test_ini_session_serialize_diagnostics_repair_and_reload() -> None:
     assert cp_session.original_bytes == new_bytes
     assert cp_session.line_ending == "\n"
     assert cp_session.snapshot_at((0,)).args == ("UnitB",)
+
+
+def test_ini_session_validate_move_native_parity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = IniDocumentSession.from_bytes(
+        "two.ini",
+        (
+            b"Object First\nEnd\n"
+            b"Object Second\n"
+            b"    Body = ActiveBody ModuleTag_01\n"
+            b"        MaxHealth = 100\n"
+            b"    End\n"
+            b"End\n"
+        ),
+    )
+
+    # Structural rejections handled before native call.
+    assert session.validate_move((), (), 0) == "Cannot move the document root."
+    assert session.validate_move((99,), (), 0) == "Source node does not exist."
+    assert (
+        session.validate_move((0,), (99,), 0)
+        == "Target parent container does not exist or is not a block."
+    )
+    assert (
+        session.validate_move((0,), (1, 0, 0), 0)
+        == "Target parent container does not exist or is not a block."
+    )
+    assert (
+        session.validate_move((0,), (), -1) == "Target insertion row is out of bounds."
+    )
+    assert (
+        session.validate_move((0,), (), 99) == "Target insertion row is out of bounds."
+    )
+    assert (
+        session.validate_move((0,), (), 0) == "Item is already at the target position."
+    )
+    assert (
+        session.validate_move((0,), (), 1) == "Item is already at the target position."
+    )
+
+    # Valid cross-block and root moves return None.
+    assert session.validate_move((1,), (), 0) is None
+    assert session.validate_move((1, 0), (0,), 0) is None
+
+    # Schema-invalid and self-descendant moves delegate to native validate_move.
+    root_err = session.validate_move((1, 0), (), 0)
+    assert root_err is not None
+    assert "not allowed" in root_err.lower()
+
+    desc_err = session.validate_move((1,), (1, 0), 0)
+    assert desc_err is not None
+    assert "descendant" in desc_err.lower()
+
+    # Optional-wrapper stacking delegates cleanly to native validate_move.
+    wrapper_session = IniDocumentSession.from_bytes(
+        "wrap.ini",
+        (
+            b"ChildObject SubHero BaseHero\n"
+            b"    AddModule ModuleTag_A\n"
+            b"    End\n"
+            b"    ReplaceModule ModuleTag_B\n"
+            b"    End\n"
+            b"End\n"
+        ),
+    )
+    wrap_err = wrapper_session.validate_move((0, 0), (0, 1), 0)
+    assert wrap_err is not None
+
+    real_doc = session._doc
+
+    class _FailingValidateDoc:
+        def __len__(self) -> int:
+            return len(real_doc)
+
+        def __getitem__(self, idx: int) -> object:
+            return real_doc[idx]
+
+        def validate_move(self, *_args: object) -> str | None:
+            raise OSError("validate boom")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(session, "_doc", _FailingValidateDoc())
+        with pytest.raises(IniIOError, match=r"validate move in 'two\.ini'"):
+            session.validate_move((1,), (), 0)
 
 
 def test_ini_session_edits_insert_remove_rollback_and_moves() -> None:
@@ -454,6 +578,16 @@ def test_ini_session_reclaim_retired_and_clear(
     cp_session.reclaim_retired()
     assert cp_session.source_encoding == "cp1252"
     assert cp_session.line_ending == "\r\n"
+
+    # UTF-16LE CRLF baseline bytes preserve CRLF even on a UTF-8 session.
+    utf8_session = IniDocumentSession.from_bytes(
+        "u8.ini",
+        b"Object A\n    Key = 1\nEnd\n",
+    )
+    assert utf8_session.line_ending == "\n"
+    utf16_crlf = b"\xff\xfe" + "Object A\r\n    Key = 1\r\nEnd\r\n".encode("utf-16-le")
+    utf8_session.reclaim_retired(new_original_bytes=utf16_crlf)
+    assert str(utf8_session.line_ending) == "\r\n"
 
 
 def test_ini_session_preview_repair_leaves_live_session_untouched(

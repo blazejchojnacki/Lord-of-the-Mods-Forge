@@ -13,10 +13,13 @@ from .archive_controller import ArchiveController
 from .diff_controller import DiffController
 from .editor_controller import EditorController
 from .overlay_controller import OverlayController
+from .workspace_controller import WorkspaceController, WorkspaceTab
 
 __all__ = [
     "ArchiveController",
     "DiffController",
     "EditorController",
     "OverlayController",
+    "WorkspaceController",
+    "WorkspaceTab",
 ]

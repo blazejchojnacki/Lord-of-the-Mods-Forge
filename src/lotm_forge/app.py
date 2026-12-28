@@ -214,15 +214,18 @@ def create_application(argv: Sequence[str] | None = None) -> QApplication:
 def _open_initial_workspaces(
     window: MainWindow,
     archives: Sequence[Path],
+    workspaces: Sequence[Path],
     overlays: Sequence[Path],
     diffs: Sequence[tuple[Path, Path]],
 ) -> None:
-    """Open startup archives, config files, overlay directories, and comparisons."""
+    """Open startup archives, configs, mod workspaces, overlays, and comparisons."""
     for path in archives:
         if path.suffix.lower() in EDITABLE_CONFIG_EXTENSIONS:
             window.open_config_file(path)
         else:
             window.open_archive(path)
+    for folder in workspaces:
+        window.open_workspace_folder(folder)
     for folder in overlays:
         window.overlay_controller.open_overlay_directory(folder)
     for base_path, target_path in diffs:
@@ -232,6 +235,7 @@ def _open_initial_workspaces(
 def run_app(
     initial_archives: Sequence[Path] = (),
     *,
+    initial_workspaces: Sequence[Path] = (),
     initial_overlays: Sequence[Path] = (),
     initial_diffs: Sequence[tuple[Path, Path]] = (),
     settings_store: SettingsStore | None = None,
@@ -243,6 +247,8 @@ def run_app(
     ----------
     initial_archives : Sequence[pathlib.Path], default=()
         Optional `.big` archive paths to open immediately after startup.
+    initial_workspaces : Sequence[pathlib.Path], default=()
+        Optional mod workspace directories to browse on startup.
     initial_overlays : Sequence[pathlib.Path], default=()
         Optional directories of `.big` archives to mount as overlays on startup.
     initial_diffs : Sequence[tuple[pathlib.Path, pathlib.Path]], default=()
@@ -270,14 +276,16 @@ def run_app(
     window.show()
 
     archives_to_open = list(initial_archives)
+    workspaces_to_open = list(initial_workspaces)
     overlays_to_open = list(initial_overlays)
     diffs_to_open = list(initial_diffs)
-    if archives_to_open or overlays_to_open or diffs_to_open:
+    if archives_to_open or workspaces_to_open or overlays_to_open or diffs_to_open:
         QTimer.singleShot(
             0,
             lambda: _open_initial_workspaces(
                 window,
                 archives_to_open,
+                workspaces_to_open,
                 overlays_to_open,
                 diffs_to_open,
             ),

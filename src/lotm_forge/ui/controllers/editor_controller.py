@@ -98,6 +98,7 @@ class _PendingSave:
     tab: EditorTab
     lease_id: str
     is_copy: bool
+    serialized: bytes
     on_complete: CloseCallback | None
 
 
@@ -133,11 +134,18 @@ class EditorController(QObject):
     Attributes
     ----------
     editor_opened : Signal(object)
-        Emitted with a newly instantiated `IniEditorTab` or `StrEditorTab`.
+        Emitted with the newly instantiated editor tab after async open finishes.
+    editor_open_failed : Signal(str)
+        Emitted with the origin key when an async open fails or is cancelled.
     focus_editor_requested : Signal(object)
-        Emitted with an already-open `EditorTab` when the same origin is re-requested.
+        Emitted with an existing editor tab when reopened.
+    document_saved : Signal(object, bytes)
+        Emitted with ``(file_path, serialized_bytes)`` after a disk save succeeds.
     staged_store_changed : Signal(str, int, int)
         Emitted with `(workspace_id, count, total_bytes)` whenever staging mutates.
+    staged_entry_changed : Signal(str, str, object)
+        Emitted with ``(workspace_id, entry_name, bytes_or_none)`` on stage,
+        unstage, or bulk discard (empty `entry_name`).
     open_archive_requested : Signal(object)
         Emitted with `pathlib.Path` when an exported `.big` should open in a new tab.
     recent_configs_changed : Signal()
@@ -151,8 +159,11 @@ class EditorController(QObject):
     """
 
     editor_opened = Signal(object)
+    editor_open_failed = Signal(str)
     focus_editor_requested = Signal(object)
+    document_saved = Signal(object, bytes)
     staged_store_changed = Signal(str, int, int)
+    staged_entry_changed = Signal(str, str, object)
     open_archive_requested = Signal(object)
     recent_configs_changed = Signal()
     settings_changed = Signal()
@@ -187,6 +198,10 @@ class EditorController(QObject):
     def mark_closing(self) -> None:
         """Suppress late UI callbacks while the main window is shutting down."""
         self._is_closing = True
+
+    def get_open_editor(self, key: str) -> EditorTab | None:
+        """Return an already-open editor tab matching `key`, or ``None``."""
+        return self._open_editors.get(key)
 
     def get_store(self, workspace_id: str) -> StagedPatchStore | None:
         """Return the `StagedPatchStore` for `workspace_id`, or ``None``."""
@@ -225,6 +240,8 @@ class EditorController(QObject):
         removed = store.clear()
         self.staged_store_changed.emit(workspace_id, 0, 0)
         if removed:
+            # Empty entry_name denotes bulk discard so workspace indexes re-index.
+            self.staged_entry_changed.emit(workspace_id, "", None)
             self.log_message.emit(
                 f"Discarded {removed} staged change(s).",
                 "INFO",
@@ -257,6 +274,7 @@ class EditorController(QObject):
         removed = store.unstage(virtual_path)
         if removed:
             self.staged_store_changed.emit(workspace_id, store.count, store.total_bytes)
+            self.staged_entry_changed.emit(workspace_id, virtual_path, None)
         return removed
 
     def remove_workspace_store(self, workspace_id: str) -> None:
@@ -532,6 +550,11 @@ class EditorController(QObject):
                     store.count,
                     store.total_bytes,
                 )
+                self.staged_entry_changed.emit(
+                    origin.workspace_id,
+                    origin.entry_name,
+                    None,
+                )
                 self.status_message.emit(
                     f"Unstaged unchanged entry '{origin.entry_name}'.",
                     3_000,
@@ -549,6 +572,11 @@ class EditorController(QObject):
                     origin.workspace_id,
                     store.count,
                     store.total_bytes,
+                )
+                self.staged_entry_changed.emit(
+                    origin.workspace_id,
+                    origin.entry_name,
+                    serialized,
                 )
                 self.log_message.emit(
                     f"Staged '{origin.entry_name}' ({len(serialized):,} bytes).",
@@ -786,6 +814,7 @@ class EditorController(QObject):
             return self._job_manager.submit(job)
         except ForgeError as exc:
             self._pending_opens.pop(job.job_id, None)
+            self.editor_open_failed.emit(key)
             self._show_error("Open Config File Failed", exc)
             return None
 
@@ -829,6 +858,7 @@ class EditorController(QObject):
             tab=tab,
             lease_id=lease_id,
             is_copy=is_copy,
+            serialized=serialized,
             on_complete=on_complete,
         )
         try:
@@ -921,12 +951,15 @@ class EditorController(QObject):
             self.recent_configs_changed.emit()
             self.settings_changed.emit()
         exc = error if isinstance(error, ForgeError) else ForgeError(str(error))
+        self.editor_open_failed.emit(pending.key)
         self._show_error("Open Config File Failed", exc)
 
     @Slot(str, str)
     def _on_open_cancelled(self, job_id: str, _reason: str) -> None:
         """Clean up pending state when an open job is cancelled."""
-        self._pending_opens.pop(job_id, None)
+        pending = self._pending_opens.pop(job_id, None)
+        if pending is not None:
+            self.editor_open_failed.emit(pending.key)
 
     @Slot(str, object)
     def _on_save_succeeded(self, job_id: str, result: object) -> None:
@@ -964,6 +997,7 @@ class EditorController(QObject):
         self._settings.add_recent_config_file(result.file_path)
         self.recent_configs_changed.emit()
         self.settings_changed.emit()
+        self.document_saved.emit(result.file_path, pending.serialized)
         self.log_message.emit(
             f"Saved '{result.file_path.name}' ({result.bytes_written:,} bytes).",
             "INFO",

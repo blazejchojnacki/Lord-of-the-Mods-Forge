@@ -683,6 +683,7 @@ def test_editor_controller_close_during_save_and_submit_failure_lease_rollback(
                 "tab": tab,
                 "lease_id": lease_closed,
                 "is_copy": False,
+                "serialized": b"",
                 "on_complete": closed_cbs.append,
             },
         )()

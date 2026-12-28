@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.4.0] - 2026-12-28
 
+### Added
+- **Pure-Python Workspace Intelligence Facade (`lotm_forge.core`)**:
+  - Added `WorkspaceError` and `raise_translated_workspace_error` in `core/errors.py`.
+  - Added `core/workspace.py` exposing `WorkspaceIndexService`, opaque `WorkspaceIndexHandle`, frozen diagnostic/symbol/trace snapshots covering all 13 `ProblemCategory` types (including `MISSING_SCRIPT_REF`, `SCRIPT_DIAGNOSTIC`, `DUPLICATE_CONSTRUCT`, `DUPLICATE_DEFINE`, `DUPLICATE_STR`, and `OVERLAY_SHADOW`), `AVAILABLE_LUA_DIALECTS` / `DEFAULT_LUA_DIALECT` (`"4.0"`), `REFERENCEABLE_CONSTRUCT_CLASSES`, `EXTERNAL_ENTRYPOINT_CLASSES`, and `resolve_game_load_order`.
+  - Added symlink/junction-safe `build_workspace_folder_tree` (skipping staging directories, atomic temp files, symlinks, and Windows reparse points) and single-FD bounded `read_disk_preview`.
+  - Added persisted workspace settings (`recent_workspaces`, `last_workspace_dir`, `workspace_auto_analyze_on_open`, `workspace_include_scripts`, `workspace_filter_pattern`, `workspace_lua_dialect`) in `AppSettings`.
+- **Background Workspace Workers (`lotm_forge.workers`)**:
+  - Added `ScanWorkspaceFolderJob`, `ReadDiskPreviewJob`, `IndexWorkspaceJob`, `AnalyzeWorkspaceJob`, `UpdateWorkspaceEntryJob`, `TraceUsageJob`, and `ResolveGameLoadOrderJob` with frozen result dataclasses in `workers/workspace_jobs.py` (cooperative cancellation, session lease protection, and zero direct `lotm` imports).
+- **Workspace Models, Views, Docks & Dialogs (`lotm_forge.ui`)**:
+  - Added `ProblemsTreeModel` / `ProblemsFilterProxyModel` and `ReferencesTableModel` / `ReferencesFilterProxyModel` (`qtmodeltester`-verified, reset-lifetime safe, primitive sort keys).
+  - Added `WorkspaceFolderTab` implementing `WorkspaceTabProtocol` (virtualized tree with `ArchiveColumn.OFFSET` hidden, live search, path-containment guards, injectable reveal handler, bounded disk previews, and `Pack This Folder...`).
+  - Added collapsible `ProblemsDock` (workspace dropdown, **Pin**, Analyze/Re-index/Scope, 13 category count chips, `#staleIndexBanner`, and `#duplicateChainPane` patch-chain inspector) and `ReferencesDock` (definition/reference toggles, **Transitive** `#include` toggle, and jump navigation).
+  - Added `FindSymbolDialog` (`Ctrl+Alt+F`), `WorkspaceAnalysisDialog` (scope, orphan construct classes, and `lua_dialect`), `ResolveLoadOrderDialog`, and the **Auto-analyze workspaces on open** checkbox in `PreferencesDialog`.
+- **Workbench Integration, Navigation, Menus, CLI & Themes**:
+  - Added `WorkspaceController` managing per-workspace job serialization, reference-counted `WorkspaceIndexHandle` retirement bound to `JobManager.job_finished`, pending refresh-scan cancellation, live incremental updates on disk saves (`EditorController.document_saved`) and archive staging (`EditorController.staged_entry_changed`), async open-and-jump navigation, and unpinned/pinned dock synchronization.
+  - Added `navigate_to_target(...)` and context-menu **Find All References** / **Go to Definition** hooks on `IniEditorTab` and `StrEditorTab`, plus **Analyze Workspace** on `ArchiveTab` and `OverlayTab`.
+  - Wired **File -> Open Mod Workspace...** (`Ctrl+Alt+W`), **File -> Open Recent Workspace**, `WelcomeView` quick launch, **Workspace** menu (`Ctrl+Shift+A`, `Ctrl+Alt+F`, Scope, Re-index, Resolve Game Load Order), **View** dock toggles, repeatable `--workspace DIR` CLI flags, 4-tuple drag-and-drop routing, and dual-theme QSS selectors in `dark.qss` / `light.qss`.
+  - Expanded `tests/test_lotm_contract.py` to cover `lotm 0.10.0` INI/STR/extraction parity, `WorkspaceIndexService`, Lua dialects, and `resolve_game_load_order`.
+
+### Changed
+- Upgraded exact dependency pin to `lord-of-the-mods==0.10.0` and adopted dynamic `pyproject.toml` version resolution (`_resolve_version()`) in `src/lotm_forge/__init__.py` with `importlib.metadata` fallback and `--include-distribution-metadata=lotm-forge` in `packaging/build_nuitka.py`.
+- Adopted native `lotm 0.10.0` APIs across INI/STR/extraction layers (`source_line_ending`, `has_bom`, `to_bytes`, `allowed_child_specs`, `validate_move`, `StrDocument.validate`, `StrEntry.source_line`, and atomic `extract_entry_to_file(..., atomic=True)`).
+- Updated `packaging/build_nuitka.py` Windows executable description, `SECURITY.md` (`0.4.x` supported versions and workspace scanning bounds), `README.md`, and `docs/ROADMAP.md` for v0.4.0.
+
 ## [0.3.0] - 2026-12-13
 
 ### Added
@@ -89,6 +113,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Known Limitations
 - Single-entry extraction (`ExtractEntryJob`) writes to a temporary file and commits atomically on completion. Multi-file directory/folder extraction (`ExtractArchiveJob`) stops cooperatively on cancellation and may leave partially extracted files on disk until `lotm` v0.7.0 introduces native C++ `safe_mode` rollback and overwrite detection.
 
+[0.4.0]: https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/releases/tag/v0.4.0
 [0.3.0]: https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/releases/tag/v0.3.0
 [0.2.0]: https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/releases/tag/v0.2.0
 [0.1.0]: https://github.com/blazejchojnacki/Lord-of-the-Mods-Forge/releases/tag/v0.1.0

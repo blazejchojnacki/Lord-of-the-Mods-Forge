@@ -48,14 +48,19 @@ Every upcoming milestone preserves the three-layer architecture established in v
 
 ---
 
-## v0.4.0 — Workspace Intelligence & Cross-File Diagnostics (In Progress)
+## v0.4.0 — Workspace Intelligence & Cross-File Diagnostics (Delivered)
 
-- **Powered by:** `lotm == 0.10.0` `lotm.workspace` (`WorkspaceSource`, `WorkspaceIndex`, `PreprocessorIndex`, `index_workspace`, `trace_construct_usage`, `trace_str_usage`, `analyze_workspace`, `WorkspaceDiagnosticReport`).
-- **Core & Workers:**
-  - `WorkspaceIndexService` and background `IndexWorkspaceJob` / `AnalyzeWorkspaceJob` / `TraceUsageJob` supporting disk mod roots, single `.big` archives, and `BigOverlay` load-order stacks.
+- **Powered by:** `lotm == 0.10.0` across `lotm.workspace` (`WorkspaceSource`, `WorkspaceIndex`, `PreprocessorIndex`, `index_workspace`, `trace_construct_usage`, `trace_str_usage`, `find_include_references`, `find_define_references`, `analyze_workspace`, `resolve_game_load_order`, `GameLoadOrder`, `WorkspaceDiagnosticReport`, `REFERENCEABLE_CONSTRUCT_CLASSES`, `EXTERNAL_ENTRYPOINT_CLASSES`), `lotm.lua` (`available_dialects`), and native `lotm.ini` / `lotm.strings` / `lotm.big` parity (`source_line_ending`, `has_bom`, `to_bytes`, `allowed_child_specs`, `validate_move`, `StrDocument.validate`, `StrEntry.source_line`, and atomic `extract_entry_to_file`).
+- **Core (`core/`):**
+  - `WorkspaceError` and `raise_translated_workspace_error` in `core/errors.py`, plus persisted workspace fields (`recent_workspaces`, `last_workspace_dir`, `workspace_auto_analyze_on_open`, `workspace_include_scripts`, `workspace_filter_pattern`, `workspace_lua_dialect`) in `core/settings.py`.
+  - Pure-Python `core/workspace.py` facade exposing `WorkspaceIndexService`, opaque `WorkspaceIndexHandle`, all 13 `ProblemCategory` values (including `MISSING_SCRIPT_REF`, `SCRIPT_DIAGNOSTIC`, `DUPLICATE_CONSTRUCT`, and `OVERLAY_SHADOW`), `AVAILABLE_LUA_DIALECTS` / `DEFAULT_LUA_DIALECT` (`"4.0"`), `resolve_game_load_order`, symlink/junction-safe `build_workspace_folder_tree`, and single-FD bounded `read_disk_preview`.
+- **Workers (`workers/`):**
+  - `workers/workspace_jobs.py` implementing `ScanWorkspaceFolderJob`, `ReadDiskPreviewJob`, `IndexWorkspaceJob`, `AnalyzeWorkspaceJob`, `UpdateWorkspaceEntryJob`, `TraceUsageJob`, and `ResolveGameLoadOrderJob` with frozen result dataclasses and zero direct `lotm` imports.
 - **UI (`ui/`):**
-  - Dockable **Problems / Diagnostics** panel grouping parse errors, unresolved `#include`s, orphan constructs/includes/strings, missing construct/`.str` references, SAGE incremental-patching duplicate chains (`DuplicateConstructDiagnostic` showing effective merged properties and overrides), and overlay shadowing.
-  - **Find All References** panel and click-to-jump navigation from diagnostics or `#include` / `#define` nodes directly into the corresponding file and AST block.
+  - `ProblemsTreeModel` / `ProblemsFilterProxyModel` (`problems_model.py`) and `ReferencesTableModel` / `ReferencesFilterProxyModel` (`references_model.py`), verified with `qtmodeltester`.
+  - `WorkspaceFolderTab` (`workspace_folder_tab.py`, `WorkspaceSource.include_archives=True` default, `ArchiveColumn.OFFSET` hidden, path-containment guards), collapsible `ProblemsDock` (workspace selector, **Pin**, category chips, stale-index banner, `#duplicateChainPane`), and `ReferencesDock` (**Transitive** `#include` toggle, jump navigation).
+  - `FindSymbolDialog` (`Ctrl+Alt+F`), `WorkspaceAnalysisDialog` (scope, orphan classes, and `lua_dialect`), `ResolveLoadOrderDialog`, and `PreferencesDialog` auto-analyze toggle.
+  - `WorkspaceController` orchestrating per-workspace concurrency serialization, reference-counted `WorkspaceIndexHandle` retirement bound to `JobManager.job_finished`, live incremental updates on disk save (`EditorController.document_saved`) and archive staging (`EditorController.staged_entry_changed`), async open-and-jump navigation, **File -> Open Mod Workspace...** (`Ctrl+Alt+W`), **Workspace** menu (`Ctrl+Shift+A`, `Ctrl+Alt+F`, Scope, Re-index, Resolve Game Load Order), repeatable `--workspace DIR` CLI flag, 4-tuple drag-and-drop folder routing, and dual-theme QSS selectors.
 
 ---
 

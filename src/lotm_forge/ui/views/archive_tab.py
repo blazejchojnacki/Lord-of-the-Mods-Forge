@@ -316,6 +316,9 @@ class ArchiveTab(QWidget):
             return False
         proxy_index = self._proxy_model.mapFromSource(source_index)
         if not proxy_index.isValid():
+            self._clear_filters()
+            proxy_index = self._proxy_model.mapFromSource(source_index)
+        if not proxy_index.isValid():
             return False
         parent = proxy_index.parent()
         while parent.isValid():
@@ -324,6 +327,11 @@ class ArchiveTab(QWidget):
         self._tree_view.setCurrentIndex(proxy_index)
         self._tree_view.scrollTo(proxy_index)
         return True
+
+    def _clear_filters(self) -> None:
+        """Clear active tree filters so hidden target nodes become visible."""
+        if self._search_input.text():
+            self._search_input.clear()
 
     def _find_source_index_by_key(
         self,

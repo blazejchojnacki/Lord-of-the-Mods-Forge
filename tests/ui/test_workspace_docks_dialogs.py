@@ -597,6 +597,22 @@ def test_resolve_load_order_dialog_headless(
         )
         assert bad_dialog.open_overlay_button.isEnabled() is False
         bad_dialog.close()
+
+        # -mod pointing to a .big file keeps Open Mod / Base Folder enabled.
+        mod_big = tmp_path / "custom_mod.big"
+        mod_big.write_bytes(pack_to_memory({"data\\ini\\m.ini": b"Object M\nEnd\n"}))
+        file_mod_dialog = ResolveLoadOrderDialog(manager)
+        qtbot.addWidget(file_mod_dialog)
+        file_mod_dialog.command_input.setText(f'"{exe}" -mod "{mod_big}"')
+        file_mod_dialog.resolve_button.click()
+        qtbot.waitUntil(
+            lambda: file_mod_dialog.open_workspace_button.isEnabled(),
+            timeout=5_000,
+        )
+        file_mod_dialog.open_workspace_button.click()
+        file_mod_res = file_mod_dialog.dialog_result()
+        assert file_mod_res is not None
+        assert file_mod_res.target_dir == game_dir.resolve()
     finally:
         manager.shutdown()
 

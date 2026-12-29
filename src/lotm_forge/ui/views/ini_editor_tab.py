@@ -84,6 +84,16 @@ _INSPECTOR_COMMENT = 5
 _INSPECTOR_SCRIPT = 6
 
 
+def _classify_statement_ref_kind(token: str) -> str:
+    """Classify a statement token as `'str'` (`CATEGORY:Id`) or `'construct'`."""
+    lowered = token.casefold()
+    if ":" in token and not lowered.startswith(("http:", "https:")):
+        cat, _, ident = token.partition(":")
+        if cat and ident:
+            return "str"
+    return "construct"
+
+
 def _origin_display_name(origin: DocumentOrigin) -> str:
     """Return short display filename for either disk or archive origins."""
     if isinstance(origin, DiskOrigin):
@@ -667,10 +677,15 @@ class IniEditorTab(QWidget):
                         if property_key:
                             key_cf = property_key.casefold()
                             for c_row, sub in enumerate(child.children):
-                                if (
-                                    sub.kind == IniNodeKind.STATEMENT
-                                    and sub.label.casefold() == key_cf
-                                ):
+                                if sub.kind != IniNodeKind.STATEMENT:
+                                    continue
+                                try:
+                                    stmt_key = self._session.snapshot_at(
+                                        (*child_path, c_row),
+                                    ).key
+                                except ForgeError:
+                                    continue
+                                if stmt_key.casefold() == key_cf:
                                     return (*child_path, c_row)
                         return child_path
                     nested = _walk(child_path, next_remaining)
@@ -892,17 +907,18 @@ class IniEditorTab(QWidget):
                 "",
             )
             if candidate:
+                ref_kind = _classify_statement_ref_kind(candidate)
                 menu.addSeparator()
                 def_act = menu.addAction("Go to Definition")
                 def_act.triggered.connect(
-                    lambda _chk=False, c=candidate: (
-                        self.go_to_definition_requested.emit("construct", c, "")
+                    lambda _chk=False, k=ref_kind, c=candidate: (
+                        self.go_to_definition_requested.emit(k, c, "")
                     ),
                 )
                 refs_act = menu.addAction("Find All References")
                 refs_act.triggered.connect(
-                    lambda _chk=False, c=candidate: self.find_references_requested.emit(
-                        "construct", c, ""
+                    lambda _chk=False, k=ref_kind, c=candidate: (
+                        self.find_references_requested.emit(k, c, "")
                     ),
                 )
 
@@ -1464,15 +1480,21 @@ class IniEditorTab(QWidget):
             target_parent_path, tuple
         ):
             return
-        reason = self._model.validator.validate_move(
-            self._session.delimiters,
-            self._session.active_group,
-            self._session.tree_root,
+        reason = self._session.validate_move(
             source_path,
             target_parent_path,
             target_row,
-            start_level=self._session.start_level,
         )
+        if reason is None:
+            reason = self._model.validator.validate_move(
+                self._session.delimiters,
+                self._session.active_group,
+                self._session.tree_root,
+                source_path,
+                target_parent_path,
+                target_row,
+                start_level=self._session.start_level,
+            )
         if reason is not None:
             self.status_message.emit(f"Cannot move node: {reason}")
             return

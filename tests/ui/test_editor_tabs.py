@@ -388,16 +388,26 @@ def test_str_editor_tab_crud_filters_duplicates_format_and_lifecycle(
         tab._on_remove_entry()
         assert len(tab.session.entries) == before_count + 1
 
-        # Category, search, and duplicates-only filters.
+        # Category, search, and duplicates-only filters disable Move Up/Down.
+        tab.select_source_row(1)
+        assert tab._up_btn.isEnabled() is True
         tab._category_combo.setCurrentText("TOOLTIP")
         assert tab._proxy_model.rowCount() == 1
         tab._category_combo.setCurrentIndex(0)
+        tab.select_source_row(1)
         tab._dups_only_cb.setChecked(True)
         assert tab._proxy_model.rowCount() == 2
+        assert tab._up_btn.isEnabled() is False
+        assert tab._down_btn.isEnabled() is False
         tab._dups_only_cb.setChecked(False)
+        assert tab._up_btn.isEnabled() is True
         tab._search_input.setText("Tooltip")
         assert tab._proxy_model.rowCount() == 1
+        assert tab._up_btn.isEnabled() is False
+        assert tab._down_btn.isEnabled() is False
         tab._search_input.clear()
+        tab.select_source_row(1)
+        assert tab._up_btn.isEnabled() is True
 
         # Undo/Redo bumps revision.
         rev0 = tab.revision

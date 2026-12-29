@@ -604,10 +604,10 @@ class StrEditorTab(QWidget):
             "Filter by key, text, or comment...",
         )
         self._search_input.setClearButtonEnabled(True)
-        self._search_input.textChanged.connect(self._proxy_model.set_search_query)
+        self._search_input.textChanged.connect(self._on_search_changed)
 
         self._dups_only_cb = QCheckBox("Duplicates Only", self)
-        self._dups_only_cb.toggled.connect(self._proxy_model.set_duplicates_only)
+        self._dups_only_cb.toggled.connect(self._on_duplicates_only_toggled)
 
         self._add_btn = QPushButton("Add", self)
         self._add_btn.clicked.connect(self._on_add_entry)
@@ -848,6 +848,18 @@ class StrEditorTab(QWidget):
             return
         cat = self._category_combo.itemData(index)
         self._proxy_model.set_category_filter(cat if isinstance(cat, str) else "")
+        self._update_row_action_states()
+
+    @Slot(str)
+    def _on_search_changed(self, query: str) -> None:
+        """Update search filter and refresh reorder action enablement."""
+        self._proxy_model.set_search_query(query)
+        self._update_row_action_states()
+
+    @Slot(bool)
+    def _on_duplicates_only_toggled(self, enabled: bool) -> None:
+        """Toggle duplicates-only filter and refresh reorder action enablement."""
+        self._proxy_model.set_duplicates_only(enabled)
         self._update_row_action_states()
 
     @Slot(QPoint)

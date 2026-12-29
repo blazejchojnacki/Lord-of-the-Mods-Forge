@@ -68,6 +68,14 @@ class ResolveLoadOrderDialogResult:
     archive_paths: tuple[Path, ...]
 
 
+def _resolve_target_dir(load_order: GameLoadOrderInfo) -> Path:
+    """Return the last directory `-mod` target, falling back to `base_game_dir`."""
+    return next(
+        (path for path in reversed(load_order.mod_targets) if path.is_dir()),
+        load_order.base_game_dir,
+    )
+
+
 class ResolveLoadOrderDialog(QDialog):
     """
     Modal dialog parsing a SAGE launch command off the UI thread.
@@ -157,15 +165,10 @@ class ResolveLoadOrderDialog(QDialog):
         """
         if self._resolved is None or self._chosen_action is None:
             return None
-        target_dir = (
-            self._resolved.mod_targets[-1]
-            if self._resolved.mod_targets
-            else self._resolved.base_game_dir
-        )
         return ResolveLoadOrderDialogResult(
             load_order=self._resolved,
             action=self._chosen_action,
-            target_dir=target_dir,
+            target_dir=_resolve_target_dir(self._resolved),
             archive_paths=self._resolved.archive_paths(),
         )
 
@@ -284,11 +287,7 @@ class ResolveLoadOrderDialog(QDialog):
             self._open_workspace_button.setEnabled(False)
             return
         self._open_overlay_button.setEnabled(bool(self._resolved.archive_paths()))
-        target_dir = (
-            self._resolved.mod_targets[-1]
-            if self._resolved.mod_targets
-            else self._resolved.base_game_dir
-        )
+        target_dir = _resolve_target_dir(self._resolved)
         self._open_workspace_button.setEnabled(target_dir.is_dir())
 
     @Slot()

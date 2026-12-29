@@ -246,7 +246,13 @@ class ExportStagedPatchDialog(QDialog):
             return
         output_path = Path(self._output_edit.text().strip())
         if output_path.suffix.lower() != ".big":
-            output_path = output_path.with_suffix(".big")
+            output_path = output_path.with_name(f"{output_path.name}.big")
+        final_err = validate_patch_output_path(str(output_path))
+        if final_err is not None:
+            self._error_label.setText(final_err)
+            self._error_label.setVisible(True)
+            self._ok_btn.setEnabled(False)
+            return
         if output_path.exists():
             answer = QMessageBox.question(
                 self,

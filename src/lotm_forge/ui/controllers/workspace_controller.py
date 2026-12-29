@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import posixpath
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -137,6 +138,7 @@ class _WorkspaceState:
     in_flight_kind: Literal["index", "update", "analyze", "trace"] | None = None
     pending_updates: dict[str, _QueuedUpdate] = field(default_factory=dict)
     pending_analyze: bool = False
+    pending_reindex: bool = False
     pending_trace: _TraceRequest | None = None
 
 
@@ -604,6 +606,8 @@ class WorkspaceController(QObject):
         kind: str,
         query: str,
         qualifier: str = "",
+        *,
+        source_path: str = "",
     ) -> bool:
         """
         Jump to the definition of a symbol or open a referenced `.inc` file.
@@ -618,6 +622,8 @@ class WorkspaceController(QObject):
             Symbol identifier or `#include` relative path.
         qualifier : str, default=""
             Optional delimiter class qualifier.
+        source_path : str, default=""
+            Optional workspace-relative path of the file containing `#include`.
 
         Returns
         -------
@@ -630,7 +636,14 @@ class WorkspaceController(QObject):
             return False
 
         if kind == "include":
-            self._navigate_to_location(workspace_id, cleaned)
+            target_path = self._resolve_include_target(state, cleaned, source_path)
+            if target_path is None:
+                self.status_message.emit(
+                    f"Refused include path outside workspace root: '{cleaned}'.",
+                    4_000,
+                )
+                return False
+            self._navigate_to_location(workspace_id, target_path)
             return True
 
         if state.analysis is None:
@@ -658,8 +671,67 @@ class WorkspaceController(QObject):
             self.navigate_to_symbol(workspace_id, sym)
             return True
 
+        # Statement tokens cannot syntactically distinguish #define macros from
+        # construct names; fall back to DEFINE when no qualifier was supplied.
+        if kind == "construct" and not qual_cf:
+            for sym in state.analysis.symbols:
+                if sym.kind == SymbolKind.DEFINE and sym.name.casefold() == needle:
+                    self.navigate_to_symbol(workspace_id, sym)
+                    return True
+
         self.status_message.emit(f"Definition not found for '{cleaned}'.", 3_000)
         return False
+
+    def _resolve_include_target(
+        self,
+        state: _WorkspaceState,
+        raw_include: str,
+        source_path: str,
+    ) -> str | None:
+        """Resolve an `#include` literal using the index or enclosing directory."""
+        if (
+            source_path
+            and state.handle is not None
+            and not self._is_handle_busy(state.handle)
+        ):
+            try:
+                edges = self._service.list_includes_for(
+                    state.handle,
+                    source_path,
+                    transitive=False,
+                )
+            except ForgeError:
+                edges = ()
+            raw_norm = raw_include.replace("\\", "/").casefold()
+            for edge in edges:
+                edge_raw = edge.raw_path.strip().strip('"').strip("'")
+                if (
+                    edge_raw.replace("\\", "/").casefold() == raw_norm
+                    and edge.resolved_path
+                ):
+                    return edge.resolved_path
+
+        inc_posix = raw_include.replace("\\", "/").strip()
+        if not inc_posix:
+            return None
+        if source_path and not inc_posix.startswith("/"):
+            src_dir = posixpath.dirname(source_path.replace("\\", "/"))
+            joined = posixpath.normpath(
+                posixpath.join(src_dir, inc_posix) if src_dir else inc_posix,
+            )
+            if joined == ".." or joined.startswith("../"):
+                return None
+            return joined.replace("/", "\\")
+        if state.scope.virtual_root and not inc_posix.startswith("/"):
+            vroot = state.scope.virtual_root.replace("\\", "/").strip("/")
+            joined = posixpath.normpath(posixpath.join(vroot, inc_posix))
+            if joined == ".." or joined.startswith("../"):
+                return None
+            return joined.replace("/", "\\")
+        normed = posixpath.normpath(inc_posix.lstrip("/"))
+        if normed == ".." or normed.startswith("../"):
+            return None
+        return normed.replace("/", "\\")
 
     def prompt_find_symbol(self, workspace_id: str) -> None:
         """Open `FindSymbolDialog` for `workspace_id`, prompting analysis if needed."""
@@ -829,7 +901,9 @@ class WorkspaceController(QObject):
             return
 
         for state in self._states.values():
-            if not isinstance(state.tab, WorkspaceFolderTab) or state.handle is None:
+            if not isinstance(state.tab, WorkspaceFolderTab):
+                continue
+            if state.handle is None and state.in_flight_kind != "index":
                 continue
             root_parts = normalized_path_parts(state.tab.root_dir)
             if not is_same_or_nested_path(file_parts, root_parts):
@@ -854,10 +928,16 @@ class WorkspaceController(QObject):
     ) -> None:
         """Apply incremental updates or full re-index when staged entries change."""
         state = self._states.get(workspace_id)
-        if state is None or state.handle is None or self._is_closing:
+        if state is None or self._is_closing:
+            return
+        if state.handle is None and state.in_flight_kind != "index":
             return
         if not entry_name:
             # Bulk discard reverts multiple entries at once -> clean re-index.
+            if state.handle is None and state.in_flight_kind == "index":
+                state.pending_updates.clear()
+                state.pending_reindex = True
+                return
             self.analyze_workspace(workspace_id, force_reindex=True)
             return
 
@@ -938,6 +1018,7 @@ class WorkspaceController(QObject):
         state.generation += 1
         state.pending_updates.clear()
         state.pending_analyze = False
+        state.pending_reindex = False
 
         source: WorkspaceJobSource
         overrides: dict[str, bytes] | None = None
@@ -1108,7 +1189,11 @@ class WorkspaceController(QObject):
             raw_bytes=raw_bytes,
             archive_session=archive_session,
         )
-        if state.in_flight_job_id is not None or self._is_handle_busy(state.handle):
+        if (
+            state.handle is None
+            or state.in_flight_job_id is not None
+            or self._is_handle_busy(state.handle)
+        ):
             state.pending_updates[_normalize_vkey(entry_name)] = update
             return
         self._start_update(state, update)
@@ -1122,6 +1207,11 @@ class WorkspaceController(QObject):
             or state.handle is None
             or self._is_handle_busy(state.handle)
         ):
+            return
+        if state.pending_reindex:
+            state.pending_reindex = False
+            state.pending_updates.clear()
+            self._start_reindex(state)
             return
         if state.pending_updates:
             first_key = next(iter(state.pending_updates))
@@ -1278,6 +1368,31 @@ class WorkspaceController(QObject):
                     4_000,
                 )
                 return
+            if not resolved.exists():
+                archive_source = self._find_nested_archive_source(state, file_path)
+                if archive_source is not None:
+                    try:
+                        resolved_arc = resolve_path(archive_source)
+                        root_parts = normalized_path_parts(state.tab.root_dir)
+                        arc_parts = normalized_path_parts(resolved_arc)
+                        if is_same_or_nested_path(arc_parts, root_parts):
+                            rel_arc = "\\".join(resolved_arc.parts[len(root_parts) :])
+                            if rel_arc:
+                                self.focus_workspace_requested.emit(workspace_id)
+                                state.tab.select_virtual_path(rel_arc)
+                    except ForgeError:
+                        pass
+                    self.status_message.emit(
+                        f"'{file_path}' is inside archive '{archive_source.name}'. "
+                        "Open that .big archive to edit it.",
+                        5_000,
+                    )
+                    return
+                self.status_message.emit(
+                    f"File '{file_path}' was not found in '{state.tab.tab_title}'.",
+                    4_000,
+                )
+                return
             origin_key = build_origin_key(DiskOrigin(resolved))
             existing = self._editor_controller.get_open_editor(origin_key)
             if existing is not None:
@@ -1327,6 +1442,29 @@ class WorkspaceController(QObject):
         )
         if handle is None:
             self._pending_nav.pop(origin_key, None)
+
+    def _find_nested_archive_source(
+        self,
+        state: _WorkspaceState,
+        virtual_path: str,
+    ) -> Path | None:
+        """Return the backing `.big` path when `virtual_path` came from an archive."""
+        if state.handle is None or self._is_handle_busy(state.handle):
+            return None
+        target_key = _normalize_vkey(virtual_path)
+        if not target_key:
+            return None
+        try:
+            entries = self._service.list_entries(state.handle)
+        except ForgeError:
+            return None
+        for entry in entries:
+            if (
+                entry.source_archive is not None
+                and _normalize_vkey(entry.path) == target_key
+            ):
+                return entry.source_archive
+        return None
 
     def _apply_navigation(
         self,
@@ -1431,8 +1569,10 @@ class WorkspaceController(QObject):
         state.in_flight_kind = None
         state.handle = result.index
         state.analysis = result.analysis
-        state.is_stale = False
-        state.stale_reason = ""
+        has_queued = bool(state.pending_updates or state.pending_reindex)
+        state.is_stale = has_queued
+        if not has_queued:
+            state.stale_reason = ""
 
         if self._problems_dock.current_workspace_id() == state.workspace_id:
             self._display_problems_for(state.workspace_id)
@@ -1466,8 +1606,10 @@ class WorkspaceController(QObject):
         state.in_flight_handle = None
         state.in_flight_kind = None
         state.analysis = result.analysis
-        state.is_stale = False
-        state.stale_reason = ""
+        has_queued = bool(state.pending_updates or state.pending_reindex)
+        state.is_stale = has_queued
+        if not has_queued:
+            state.stale_reason = ""
         if self._problems_dock.current_workspace_id() == state.workspace_id:
             self._display_problems_for(state.workspace_id)
         self._dispatch_next(state)
@@ -1580,6 +1722,8 @@ class WorkspaceController(QObject):
     @Slot(bool)
     def _on_transitive_toggled(self, transitive: bool) -> None:
         """Re-run active `#include` traces when the transitive toggle changes."""
+        if self._is_closing:
+            return
         ws_id = self._references_dock.current_workspace_id()
         if not ws_id:
             return
@@ -1596,7 +1740,11 @@ class WorkspaceController(QObject):
             transitive=transitive,
         )
         state.last_trace_request = req
-        if state.handle is not None and state.in_flight_job_id is None:
+        if (
+            state.handle is not None
+            and state.in_flight_job_id is None
+            and not self._is_handle_busy(state.handle)
+        ):
             self._start_trace(state, req)
         else:
             state.pending_trace = req

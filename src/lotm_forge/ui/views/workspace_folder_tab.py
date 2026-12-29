@@ -310,6 +310,10 @@ class WorkspaceFolderTab(QWidget):
             return False
         proxy_index = self._proxy_model.mapFromSource(source_index)
         if not proxy_index.isValid():
+            if self._search_input.text():
+                self._search_input.clear()
+            proxy_index = self._proxy_model.mapFromSource(source_index)
+        if not proxy_index.isValid():
             return False
 
         parent = proxy_index.parent()

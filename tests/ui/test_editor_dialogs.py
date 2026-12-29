@@ -165,3 +165,23 @@ def test_export_staged_patch_dialog_overwrite_confirmation_and_empty_rejection(
     assert dialog2._ok_btn.isEnabled() is False
     dialog2._on_accept()
     assert dialog2.export_request() is None
+
+    # Dotted filename preserves version suffix when appending .big, and
+    # post-suffix existing directory is rejected before prompting.
+    dialog3 = ExportStagedPatchDialog("mod.big", [entry])
+    qtbot.addWidget(dialog3)
+    dotted = tmp_path / "my.mod.v2"
+    dialog3._output_edit.setText(str(dotted))
+    dialog3._on_accept()
+    req3 = dialog3.export_request()
+    assert req3 is not None
+    assert req3.output_file == tmp_path / "my.mod.v2.big"
+
+    dir_collision = tmp_path / "clash.big"
+    dir_collision.mkdir()
+    dialog4 = ExportStagedPatchDialog("mod.big", [entry])
+    qtbot.addWidget(dialog4)
+    dialog4._output_edit.setText(str(tmp_path / "clash"))
+    dialog4._on_accept()
+    assert dialog4.export_request() is None
+    assert dialog4._ok_btn.isEnabled() is False

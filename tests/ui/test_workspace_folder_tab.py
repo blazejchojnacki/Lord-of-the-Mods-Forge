@@ -332,6 +332,12 @@ def test_workspace_folder_tab_cancels_inflight_preview_and_ignores_stale_job_ids
         tab._on_preview_cancelled("stale-job-id", "cancelled")
         assert tab.placeholder_text == "Current message"
         assert tab._active_preview_job_id == "active-job-id"
+
+        # select_virtual_path clears search filter when hiding target node.
+        tab.set_search_query("nonexistent_filter_token")
+        assert tab.select_virtual_path("readme.txt") is True
+        assert tab.selected_node is not None
+        assert tab.selected_node.name == "readme.txt"
     finally:
         release.set()
         manager.shutdown()

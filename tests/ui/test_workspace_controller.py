@@ -1009,3 +1009,234 @@ def test_workspace_controller_deferred_handle_release_refresh_cancel_and_reload(
         ws_ctrl.mark_closing()
         manager.shutdown()
         ws_ctrl.release_retired_handles()
+
+
+def test_workspace_controller_navigation_concurrency_and_index_queueing(
+    qtbot: QtBot,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lotm.big import pack_to_memory
+
+    from lotm_forge.core.pipeline import DiskOrigin
+    from lotm_forge.ui.controllers.workspace_controller import _TraceRequest
+
+    mod_root = _create_mod_folder(tmp_path / "AuditMod")
+    (mod_root / "data" / "shared.inc").write_text(
+        "#define SHARED_VAL 42\n",
+        encoding="utf-8",
+    )
+    (mod_root / "extra.big").write_bytes(
+        pack_to_memory({"data/ini/extra.ini": b"Object ExtraUnit\nEnd\n"}),
+    )
+
+    manager, _settings, editor_ctrl, _prob_dock, ref_dock, ws_ctrl = _make_controller(
+        qtbot,
+    )
+    opened: list[object] = []
+    statuses: list[str] = []
+    editor_ctrl.editor_opened.connect(opened.append)
+    ws_ctrl.status_message.connect(lambda msg, _ms: statuses.append(msg))
+    try:
+        tab = WorkspaceFolderTab(
+            mod_root,
+            build_workspace_folder_tree(mod_root),
+            manager,
+            workspace_id="a1",
+        )
+        qtbot.addWidget(tab)
+        ws_ctrl.register_workspace("a1", tab)
+
+        # Disk save during initial index (handle is None) is queued, not dropped.
+        state = ws_ctrl._states["a1"]
+        state.in_flight_kind = "index"
+        state.in_flight_job_id = "idx-job"
+        hero_path = mod_root / "data" / "ini" / "hero.ini"
+        ws_ctrl.on_document_saved(hero_path, b"Object HeroA\nEnd\n")
+        assert "data\\ini\\hero.ini" in state.pending_updates
+        state.pending_updates.clear()
+
+        # Bulk staged discard during initial index sets pending_reindex.
+        ws_ctrl.on_staged_entry_changed("a1", "data\\ini\\hero.ini", b"Object X\nEnd\n")
+        assert "data\\ini\\hero.ini" in state.pending_updates
+        ws_ctrl.on_staged_entry_changed("a1", "", None)
+        assert state.pending_reindex is True
+        assert state.pending_updates == {}
+        state.pending_reindex = False
+        state.in_flight_kind = None
+        state.in_flight_job_id = None
+
+        # Include escape path through virtual_root is refused cleanly.
+        orig_sc = state.scope
+        state.scope = orig_sc.__class__(virtual_root="data/ini")
+        assert ws_ctrl.go_to_definition("a1", "include", "../../../escape.inc") is False
+        state.scope = orig_sc
+
+        # Now run a real index+analyze.
+        ws_ctrl.analyze_workspace("a1")
+        qtbot.waitUntil(
+            lambda: (
+                ws_ctrl.snapshot_for_workspace("a1") is not None
+                and state.in_flight_job_id is None
+            ),
+            timeout=10_000,
+        )
+
+        # Relative and parent-relative #include resolve from nested hero.ini.
+        assert (
+            ws_ctrl.go_to_definition(
+                "a1",
+                "include",
+                "inc/common.inc",
+                source_path="data\\ini\\hero.ini",
+            )
+            is True
+        )
+        qtbot.waitUntil(lambda: len(opened) == 1, timeout=5_000)
+        assert isinstance(opened[0], IniEditorTab)
+        assert opened[0].origin == DiskOrigin(
+            (mod_root / "data" / "ini" / "inc" / "common.inc").resolve(),
+        )
+        assert (
+            ws_ctrl.go_to_definition(
+                "a1",
+                "include",
+                "../shared.inc",
+                source_path="data\\ini\\hero.ini",
+            )
+            is True
+        )
+        qtbot.waitUntil(lambda: len(opened) == 2, timeout=5_000)
+        assert isinstance(opened[1], IniEditorTab)
+        assert opened[1].origin == DiskOrigin(
+            (mod_root / "data" / "shared.inc").resolve(),
+        )
+        assert (
+            ws_ctrl.go_to_definition(
+                "a1",
+                "include",
+                "../../../escape.inc",
+                source_path="data\\ini\\hero.ini",
+            )
+            is False
+        )
+
+        # Unqualified "construct" falls back to DEFINE symbol lookup.
+        assert ws_ctrl.go_to_definition("a1", "construct", "HERO_COST") is True
+
+        # Navigating to entry inside nested extra.big reports archive status
+        # instead of calling open_disk_file and raising an error dialog.
+        statuses.clear()
+        opened_before_f3 = len(opened)
+        ws_ctrl._navigate_to_location("a1", "data\\ini\\extra.ini")
+        assert any("extra.big" in msg for msg in statuses)
+        assert len(opened) == opened_before_f3
+        assert tab.selected_node is not None and tab.selected_node.name == "extra.big"
+        statuses.clear()
+        ws_ctrl._navigate_to_location("a1", "data\\ini\\gone.ini")
+        assert any("not found" in msg for msg in statuses)
+
+        # Indexed include edge returns resolved_path directly; unindexed
+        # fallback resolves against source_path and virtual_root.
+        from lotm_forge.core.workspace import WorkspaceScopeOptions
+
+        assert ws_ctrl._resolve_include_target(
+            state, "inc/common.inc", "data\\ini\\hero.ini"
+        ) in {"data/ini/inc/common.inc", "data\\ini\\inc\\common.inc"}
+        # Edge lookup with no matching raw_path falls through to directory join.
+        assert (
+            ws_ctrl._resolve_include_target(
+                state, "inc/other.inc", "data\\ini\\hero.ini"
+            )
+            == "data\\ini\\inc\\other.inc"
+        )
+        # Missing source_archive lookup when handle is busy returns None cleanly.
+        assert state.handle is not None
+        ws_ctrl._acquire_handle_ref(state.handle, "busy-lookup")
+        assert (
+            ws_ctrl._find_nested_archive_source(state, "data\\ini\\extra.ini") is None
+        )
+        ws_ctrl._release_handle_ref("busy-lookup")
+        assert ws_ctrl._find_nested_archive_source(state, "") is None
+
+        # ForgeError from list_entries / list_includes_for degrades gracefully.
+        from lotm_forge.core.errors import ForgeError
+
+        def _fail_entries(_h: object) -> tuple[()]:
+            raise ForgeError("entries boom")
+
+        def _fail_includes(*_a: object, **_kw: object) -> tuple[()]:
+            raise ForgeError("includes boom")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(ws_ctrl._service, "list_entries", _fail_entries)
+            assert (
+                ws_ctrl._find_nested_archive_source(state, "data\\ini\\extra.ini")
+                is None
+            )
+            mp.setattr(ws_ctrl._service, "list_includes_for", _fail_includes)
+            assert (
+                ws_ctrl._resolve_include_target(
+                    state, "inc/common.inc", "data\\ini\\hero.ini"
+                )
+                == "data\\ini\\inc\\common.inc"
+            )
+
+        orig_scope = state.scope
+        orig_handle = state.handle
+        state.handle = None
+        assert ws_ctrl._resolve_include_target(state, "   ", "") is None
+        assert (
+            ws_ctrl._resolve_include_target(
+                state, "inc/common.inc", "data\\ini\\hero.ini"
+            )
+            == "data\\ini\\inc\\common.inc"
+        )
+        assert (
+            ws_ctrl._resolve_include_target(
+                state, "../../../bad.inc", "data\\ini\\hero.ini"
+            )
+            is None
+        )
+        state.scope = WorkspaceScopeOptions(virtual_root="data/ini")
+        assert (
+            ws_ctrl._resolve_include_target(state, "inc/common.inc", "")
+            == "data\\ini\\inc\\common.inc"
+        )
+        assert ws_ctrl._resolve_include_target(state, "../../../bad.inc", "") is None
+        state.scope = orig_scope
+        assert ws_ctrl._resolve_include_target(state, "data/ini/a.inc", "") == (
+            "data\\ini\\a.inc"
+        )
+        assert ws_ctrl._resolve_include_target(state, "../bad.inc", "") is None
+        state.handle = orig_handle
+
+        # _dispatch_next drains pending_reindex before pending_updates.
+        state.pending_reindex = True
+        ws_ctrl._dispatch_next(state)
+        qtbot.waitUntil(lambda: state.in_flight_job_id is None, timeout=10_000)
+        assert state.pending_reindex is False
+
+        # _on_transitive_toggled queues when handle is busy and skips when closing.
+        assert state.handle is not None
+        ref_dock.set_current_workspace("a1")
+        state.last_trace_request = _TraceRequest(
+            kind="include",
+            query="inc/common.inc",
+            transitive=False,
+        )
+        state.in_flight_job_id = None
+        ws_ctrl._acquire_handle_ref(state.handle, "busy-ref")
+        ws_ctrl._on_transitive_toggled(True)
+        assert state.pending_trace is not None
+        assert state.pending_trace.transitive is True
+        ws_ctrl._release_handle_ref("busy-ref")
+
+        state.pending_trace = None
+        ws_ctrl.mark_closing()
+        ws_ctrl._on_transitive_toggled(False)
+        assert state.pending_trace is None
+    finally:
+        ws_ctrl.mark_closing()
+        manager.shutdown()
+        ws_ctrl.release_retired_handles()

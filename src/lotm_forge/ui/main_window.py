@@ -50,8 +50,13 @@ from lotm_forge import APP_NAME, __version__
 from lotm_forge.core import LOTM_VERSION
 from lotm_forge.core.errors import ForgeError, SettingsError
 from lotm_forge.core.overlay import BigOverlaySession
-from lotm_forge.core.paths import normalize_path_key
-from lotm_forge.core.pipeline import ArchiveOrigin
+from lotm_forge.core.paths import (
+    is_same_or_nested_path,
+    normalize_path_key,
+    normalized_path_parts,
+    resolve_path,
+)
+from lotm_forge.core.pipeline import ArchiveOrigin, DiskOrigin
 from lotm_forge.core.session import (
     ArchiveEntryInfo,
     ArchiveSessionProtocol,
@@ -1015,9 +1020,13 @@ class MainWindow(QMainWindow):
         self._capture_window_layout()
         self._save_settings()
         self.close_all_tabs(force=True)
-        if self._owns_job_manager:
+        can_release_handles = (
             self._job_manager.shutdown()
-        self._workspace_controller.release_retired_handles()
+            if self._owns_job_manager
+            else not self._job_manager.has_active_jobs()
+        )
+        if can_release_handles:
+            self._workspace_controller.release_retired_handles()
         self._release_closed_session_leases()
         super().closeEvent(event)
 
@@ -2631,6 +2640,12 @@ class MainWindow(QMainWindow):
                 query,
                 block_class=qualifier or None,
             )
+        elif kind == "str":
+            self._workspace_controller.trace_symbol(
+                ws_id,
+                "str",
+                query,
+            )
 
     def _on_ini_go_to_definition_requested(
         self,
@@ -2647,7 +2662,27 @@ class MainWindow(QMainWindow):
                 3_000,
             )
             return
-        self._workspace_controller.go_to_definition(ws_id, kind, query, qualifier)
+        source_path = ""
+        if isinstance(tab.origin, ArchiveOrigin):
+            source_path = tab.origin.entry_name
+        elif isinstance(tab.origin, DiskOrigin):
+            ws_tab = self._workspace_tab_by_id.get(ws_id)
+            if isinstance(ws_tab, WorkspaceFolderTab):
+                try:
+                    resolved = resolve_path(tab.origin.file_path)
+                    file_parts = normalized_path_parts(resolved)
+                    root_parts = normalized_path_parts(ws_tab.root_dir)
+                    if is_same_or_nested_path(file_parts, root_parts):
+                        source_path = "\\".join(resolved.parts[len(root_parts) :])
+                except ForgeError:
+                    source_path = ""
+        self._workspace_controller.go_to_definition(
+            ws_id,
+            kind,
+            query,
+            qualifier,
+            source_path=source_path,
+        )
 
     def _on_str_find_references_requested(self, tab: StrEditorTab, key: str) -> None:
         """Trace `.str` key references from a `StrEditorTab` context menu."""

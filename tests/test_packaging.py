@@ -496,3 +496,8 @@ def test_package_version_reads_pyproject_with_metadata_fallback(
         encoding="utf-8",
     )
     assert _resolve_version() == f"meta-{APP_SHORT_NAME}"
+
+    # Malformed pyproject.toml falls back gracefully instead of crashing import.
+    bad_toml = tmp_path / "pyproject.toml"
+    bad_toml.write_text("[project\nbroken = toml", encoding="utf-8")
+    assert _resolve_version() == f"meta-{APP_SHORT_NAME}"

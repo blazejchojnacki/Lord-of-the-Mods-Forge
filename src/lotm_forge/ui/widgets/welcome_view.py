@@ -38,6 +38,8 @@ class WelcomeView(QWidget):
         Emitted when the user clicks "Open Config File...".
     open_overlay_requested : Signal()
         Emitted when the user clicks "Open Overlay...".
+    open_workspace_requested : Signal()
+        Emitted when the user clicks "Open Mod Workspace...".
     compare_archives_requested : Signal()
         Emitted when the user clicks "Compare Archives...".
     pack_directory_requested : Signal()
@@ -47,6 +49,7 @@ class WelcomeView(QWidget):
     open_archive_requested = Signal()
     open_config_requested = Signal()
     open_overlay_requested = Signal()
+    open_workspace_requested = Signal()
     compare_archives_requested = Signal()
     pack_directory_requested = Signal()
 
@@ -80,6 +83,9 @@ class WelcomeView(QWidget):
         self._overlay_button = QPushButton("Open Overlay...", self)
         self._overlay_button.clicked.connect(self.open_overlay_requested.emit)
 
+        self._workspace_button = QPushButton("Open Mod Workspace...", self)
+        self._workspace_button.clicked.connect(self.open_workspace_requested.emit)
+
         self._compare_button = QPushButton("Compare Archives...", self)
         self._compare_button.clicked.connect(self.compare_archives_requested.emit)
 
@@ -91,6 +97,7 @@ class WelcomeView(QWidget):
         btn_row.addStretch(1)
         btn_row.addWidget(self._open_button)
         btn_row.addWidget(self._config_button)
+        btn_row.addWidget(self._workspace_button)
         btn_row.addWidget(self._overlay_button)
         btn_row.addWidget(self._compare_button)
         btn_row.addWidget(self._pack_button)
@@ -117,6 +124,11 @@ class WelcomeView(QWidget):
     def overlay_button(self) -> QPushButton:
         """Quick-launch button for opening a multi-archive overlay."""
         return self._overlay_button
+
+    @property
+    def open_workspace_button(self) -> QPushButton:
+        """Quick-launch button for opening a disk mod workspace folder."""
+        return self._workspace_button
 
     @property
     def compare_button(self) -> QPushButton:

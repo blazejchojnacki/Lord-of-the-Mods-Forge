@@ -34,6 +34,10 @@ def test_arg_parser_parses_debug_archives_overlays_and_diffs() -> None:
     args = parser.parse_args(
         [
             "--debug",
+            "--workspace",
+            "ws_one",
+            "--workspace",
+            "ws_two",
             "--overlay",
             "game_dir",
             "--overlay",
@@ -46,6 +50,7 @@ def test_arg_parser_parses_debug_archives_overlays_and_diffs() -> None:
         ],
     )
     assert args.debug is True
+    assert args.workspace == [Path("ws_one"), Path("ws_two")]
     assert args.overlay == [Path("game_dir"), Path("mod_dir")]
     assert args.diff == [[Path("base.big"), Path("target.big")]]
     assert args.archives == [Path("a.big"), Path("b.big")]
@@ -93,16 +98,24 @@ def test_configure_logging_handles_oserror_and_missing_stderr(
 
 
 def test_launch_gui_delegates_to_run_app(monkeypatch: pytest.MonkeyPatch) -> None:
-    received: list[tuple[list[Path], list[Path], list[tuple[Path, Path]]]] = []
+    received: list[
+        tuple[list[Path], list[Path], list[Path], list[tuple[Path, Path]]]
+    ] = []
 
     def fake_run_app(
         initial_archives: Sequence[Path],
         *,
+        initial_workspaces: Sequence[Path] = (),
         initial_overlays: Sequence[Path] = (),
         initial_diffs: Sequence[tuple[Path, Path]] = (),
     ) -> int:
         received.append(
-            (list(initial_archives), list(initial_overlays), list(initial_diffs)),
+            (
+                list(initial_archives),
+                list(initial_workspaces),
+                list(initial_overlays),
+                list(initial_diffs),
+            ),
         )
         return 42
 
@@ -110,6 +123,7 @@ def test_launch_gui_delegates_to_run_app(monkeypatch: pytest.MonkeyPatch) -> Non
     assert (
         _launch_gui(
             [Path("a.big"), Path("b.big")],
+            initial_workspaces=[Path("ws_dir")],
             initial_overlays=[Path("mods")],
             initial_diffs=[(Path("old.big"), Path("new.big"))],
         )
@@ -118,6 +132,7 @@ def test_launch_gui_delegates_to_run_app(monkeypatch: pytest.MonkeyPatch) -> Non
     assert received == [
         (
             [Path("a.big"), Path("b.big")],
+            [Path("ws_dir")],
             [Path("mods")],
             [(Path("old.big"), Path("new.big"))],
         ),
@@ -129,16 +144,24 @@ def test_main_runs_and_cleans_up(
     tmp_path: Path,
 ) -> None:
     monkeypatch.setenv("APPDATA", str(tmp_path))
-    launched: list[tuple[list[Path], list[Path], list[tuple[Path, Path]]]] = []
+    launched: list[
+        tuple[list[Path], list[Path], list[Path], list[tuple[Path, Path]]]
+    ] = []
 
     def fake_launch(
         initial_archives: Sequence[Path],
         *,
+        initial_workspaces: Sequence[Path] = (),
         initial_overlays: Sequence[Path] = (),
         initial_diffs: Sequence[tuple[Path, Path]] = (),
     ) -> int:
         launched.append(
-            (list(initial_archives), list(initial_overlays), list(initial_diffs)),
+            (
+                list(initial_archives),
+                list(initial_workspaces),
+                list(initial_overlays),
+                list(initial_diffs),
+            ),
         )
         return 0
 
@@ -153,6 +176,8 @@ def test_main_runs_and_cleans_up(
         had_fault_before = faulthandler.is_enabled()
         exit_code = main(
             [
+                "--workspace",
+                "my_mod",
                 "--overlay",
                 "game",
                 "--diff",
@@ -165,6 +190,7 @@ def test_main_runs_and_cleans_up(
         assert launched == [
             (
                 [Path("mod.big")],
+                [Path("my_mod")],
                 [Path("game")],
                 [(Path("v1.big"), Path("v2.big"))],
             ),

@@ -42,9 +42,8 @@ from .format_options import (
     FormatPreset,
     IniFormatOptionsSpec,
     LineEnding,
-    apply_line_ending,
-    detect_line_ending,
-    encode_document_text,
+    detect_baseline_line_ending,
+    normalize_line_ending,
 )
 from .ini_schema import NodePath
 from .paths import read_bounded_disk_bytes
@@ -775,8 +774,7 @@ class IniDocumentSession:
         except Exception as exc:
             raise_translated_ini_error(exc, f"parse '{name}'")
 
-        source_enc = doc.source_encoding or "utf-8"
-        line_ending = detect_line_ending(raw_bytes, source_enc)
+        line_ending = normalize_line_ending(doc.source_line_ending)
         baseline = original_bytes if original_bytes is not None else bytes(raw_bytes)
         return cls(
             name,
@@ -799,6 +797,11 @@ class IniDocumentSession:
     def line_ending(self) -> LineEnding:
         """Detected line ending style (``"\\r\\n"`` or ``"\\n"``)."""
         return self._line_ending
+
+    @property
+    def has_bom(self) -> bool:
+        """Whether the parsed source bytes carried a Unicode BOM prefix."""
+        return bool(self._doc.has_bom)
 
     @property
     def start_level(self) -> int:
@@ -911,9 +914,10 @@ class IniDocumentSession:
         options: IniFormatOptionsSpec | None = None,
         *,
         encoding: str | None = None,
+        line_ending: LineEnding | None = None,
     ) -> tuple[bytes, str | None]:
         """
-        Render and encode the current AST to bytes preserving line endings.
+        Render and encode the current AST via native `ConstructFile.to_bytes()`.
 
         Parameters
         ----------
@@ -921,6 +925,8 @@ class IniDocumentSession:
             Optional formatting rules applied during rendering.
         encoding : str | None, default=None
             Target encoding override; defaults to `source_encoding`.
+        line_ending : LineEnding | None, default=None
+            Target line ending override; defaults to `self.line_ending`.
 
         Returns
         -------
@@ -932,17 +938,21 @@ class IniDocumentSession:
         Raises
         ------
         IniValidationError
-            If `encoding` is not a recognized text codec.
+            If `encoding` is not a supported text codec.
         """
+        lotm_opts = options.to_lotm() if options is not None else None
         target_enc = encoding if encoding is not None else self.source_encoding
-        rendered = apply_line_ending(self.render(options), self._line_ending)
+        target_ending = line_ending if line_ending is not None else self._line_ending
         try:
-            return encode_document_text(rendered, target_enc)
-        except LookupError as exc:
-            raise IniValidationError(
-                f"Unsupported text encoding '{target_enc}'.",
-                str(exc),
-            ) from exc
+            result = self._doc.to_bytes(
+                lotm_opts,
+                encoding=target_enc,
+                line_ending=target_ending,
+                strict_encoding=False,
+            )
+        except Exception as exc:
+            raise_translated_ini_error(exc, f"serialize '{self._name}'")
+        return result.data, result.warning
 
     def repair(self, unsafe: bool = False) -> tuple[IniDiagnosticInfo, ...]:
         """
@@ -1013,6 +1023,11 @@ class IniDocumentSession:
         ----------
         new_original_bytes : bytes | None, default=None
             Optional baseline bytes to retain (e.g., after a disk save).
+
+        Raises
+        ------
+        IniError
+            If native AST cloning fails unexpectedly.
         """
         try:
             cloned_doc = self._doc.clone()
@@ -1021,7 +1036,7 @@ class IniDocumentSession:
         self._doc = cloned_doc
         if new_original_bytes is not None:
             self._original_bytes = bytes(new_original_bytes)
-            self._line_ending = detect_line_ending(
+            self._line_ending = detect_baseline_line_ending(
                 new_original_bytes,
                 cloned_doc.source_encoding or "utf-8",
             )
@@ -1069,10 +1084,7 @@ class IniDocumentSession:
         self._doc = fresh_doc
         if update_original:
             self._original_bytes = bytes(raw_bytes)
-            self._line_ending = detect_line_ending(
-                raw_bytes,
-                fresh_doc.source_encoding or "utf-8",
-            )
+            self._line_ending = normalize_line_ending(fresh_doc.source_line_ending)
         self._tree_root = _build_tree(fresh_doc)
 
     def snapshot_at(self, path: NodePath) -> IniNodeSnapshot:
@@ -1404,6 +1416,66 @@ class IniDocumentSession:
         parent_item = self._resolve_ast_container(path[:-1])[1]
         del parent_item.children[index]
         return snapshot
+
+    def validate_move(
+        self,
+        source_path: NodePath,
+        target_parent_path: NodePath,
+        target_row: int,
+    ) -> str | None:
+        """
+        Validate moving a node via native `ConstructFile.validate_move()`.
+
+        Parameters
+        ----------
+        source_path : NodePath
+            Non-empty `NodePath` of the node being moved.
+        target_parent_path : NodePath
+            `NodePath` of the destination container (``()`` for document root).
+        target_row : int
+            Pre-removal insertion index inside `target_parent_path`.
+
+        Returns
+        -------
+        str | None
+            Human-readable rejection reason if invalid, or ``None`` if valid.
+        """
+        if not source_path:
+            return "Cannot move the document root."
+        try:
+            _src_parent, _src_idx, source_node, _src_item = self._resolve_ast_node(
+                source_path,
+            )
+        except IniValidationError:
+            return "Source node does not exist."
+
+        try:
+            target_parent_ast, _target_parent_item = self._resolve_ast_container(
+                target_parent_path,
+            )
+        except IniValidationError:
+            return "Target parent container does not exist or is not a block."
+
+        if target_row < 0 or target_row > len(target_parent_ast):
+            return "Target insertion row is out of bounds."
+
+        source_parent_path = source_path[:-1]
+        source_row = source_path[-1]
+        if target_parent_path == source_parent_path and target_row in (
+            source_row,
+            source_row + 1,
+        ):
+            return "Item is already at the target position."
+
+        if target_parent_path == ():
+            native_parent: ConstructLevel | None = None
+        else:
+            assert isinstance(target_parent_ast, ConstructLevel)
+            native_parent = target_parent_ast
+        try:
+            return self._doc.validate_move(source_node, native_parent, target_row)
+        except Exception as exc:
+            raise_translated_ini_error(exc, f"validate move in '{self._name}'")
 
     def move_node(
         self,

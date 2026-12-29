@@ -328,6 +328,17 @@ def test_overlay_tab_filters_context_menu_and_reload(
         tab.source_filter_combo.setCurrentIndex(0)
         assert tab.proxy_model.source_archive_filter == ""
 
+        # select_virtual_path clears search, overridden-only, and source filters.
+        tab.set_search_query("nonexistent_filter_token")
+        tab.overridden_only_checkbox.setChecked(True)
+        tab.source_filter_combo.setCurrentIndex(1)
+        assert tab.select_virtual_path("data\\ini\\weapon.ini") is True
+        assert tab.overridden_only_checkbox.isChecked() is False
+        assert tab.source_filter_combo.currentIndex() == 0
+        assert tab.selected_node is not None
+        assert tab.selected_node.name == "weapon.ini"
+        tab._clear_filters()
+
         # Load Order button emits signal.
         load_order_clicks: list[bool] = []
         tab.load_order_requested.connect(lambda: load_order_clicks.append(True))
@@ -418,6 +429,23 @@ def test_overlay_controller_open_reload_errors_and_closing(
         write_lease = guard.acquire_write(b, kind="file", description="pack")
         assert controller.open_overlay_archives([a, b]) is None
         assert guard.open_archive_count == 0
+        # Directory-based overlay open also acquires upfront WritePathGuard leases.
+        assert controller.open_overlay_directory(tmp_path) is None
+        assert guard.open_archive_count == 0
+        # Empty directory and iterdir OSError proceed cleanly with empty leases.
+        empty_ov_dir = tmp_path / "empty_ov"
+        empty_ov_dir.mkdir()
+        assert controller.open_overlay_directory(empty_ov_dir) is not None
+        qtbot.waitUntil(lambda: len(opened) >= 1, timeout=5_000)
+        with monkeypatch.context() as mp:
+            mp.setattr(
+                Path,
+                "iterdir",
+                lambda _self: (_ for _ in ()).throw(OSError("denied")),
+            )
+            assert controller.open_overlay_directory(tmp_path) is not None
+            qtbot.waitUntil(lambda: len(opened) >= 2, timeout=5_000)
+        opened.clear()
         guard.release_write(write_lease)
 
         # Open overlay directory via prompt helper.

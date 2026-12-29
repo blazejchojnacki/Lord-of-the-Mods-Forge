@@ -9,7 +9,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
-from PySide6.QtCore import QModelIndex, Qt, Signal, Slot
+from PySide6.QtCore import QModelIndex, QPoint, Qt, Signal, Slot
 from PySide6.QtGui import QUndoStack
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QPlainTextEdit,
     QPushButton,
     QSplitter,
@@ -48,6 +49,11 @@ from lotm_forge.ui.models.str_table_model import (
 )
 from lotm_forge.workers.ini_jobs import FormatStrJob, FormatStrResult
 from lotm_forge.workers.job_manager import JobCategory, JobHandle, JobManager
+
+
+def _format_str_key(category: str, identifier: str) -> str:
+    """Format a `.str` entry key consistently with or without category."""
+    return f"{category}:{identifier}" if category else identifier
 
 
 def _origin_display_name(origin: DocumentOrigin) -> str:
@@ -96,12 +102,15 @@ class StrEditorTab(QWidget):
         Emitted with transient status bar updates.
     format_options_requested : Signal()
         Emitted when the user clicks 'Format Options...' in the editor toolbar.
+    find_references_requested : Signal(str)
+        Emitted with the full `.str` key when requesting cross-file references.
     """
 
     dirty_changed = Signal(bool)
     title_changed = Signal(str)
     status_message = Signal(str)
     format_options_requested = Signal()
+    find_references_requested = Signal(str)
 
     def __init__(
         self,
@@ -446,6 +455,83 @@ class StrEditorTab(QWidget):
             self._table_view.selectRow(proxy_idx.row())
             self._table_view.scrollTo(proxy_idx)
 
+    def navigate_to_target(
+        self,
+        *,
+        entry_index: int | None = None,
+        str_key: str | None = None,
+    ) -> bool:
+        """
+        Select a localization entry by `entry_index` or case-insensitive `str_key`.
+
+        Parameters
+        ----------
+        entry_index : int | None, default=None
+            Preferred zero-based row index inside the model.
+        str_key : str | None, default=None
+            Optional full ``CATEGORY:Identifier`` key used as verification/fallback.
+
+        Returns
+        -------
+        bool
+            ``True`` if a matching row was located and selected.
+        """
+        target_row: int | None = None
+        row_count = self._model.rowCount()
+        key_cf = str_key.strip().casefold() if str_key else ""
+
+        if entry_index is not None and 0 <= entry_index < row_count:
+            entry = self._model.entry_at(entry_index)
+            entry_key = _format_str_key(entry.category, entry.identifier).casefold()
+            if not key_cf or entry_key == key_cf:
+                target_row = entry_index
+
+        if target_row is None and key_cf:
+            for row in range(row_count):
+                entry = self._model.entry_at(row)
+                entry_key = _format_str_key(entry.category, entry.identifier).casefold()
+                if entry_key == key_cf:
+                    target_row = row
+                    break
+
+        if target_row is None:
+            return False
+
+        src_idx = self._model.index(target_row, StrColumn.CATEGORY)
+        if not self._proxy_model.mapFromSource(src_idx).isValid():
+            self._search_input.clear()
+            self._category_combo.setCurrentIndex(0)
+            self._dups_only_cb.setChecked(False)
+        self.select_source_row(target_row)
+        return True
+
+    def build_context_menu(self, source_row: int) -> QMenu:
+        """
+        Build the table context menu for `source_row`.
+
+        Parameters
+        ----------
+        source_row : int
+            Zero-based source model row index.
+
+        Returns
+        -------
+        QMenu
+            Populated context menu exposing **Find All References** for valid rows.
+        """
+        menu = QMenu(self)
+        if 0 <= source_row < self._model.rowCount():
+            entry = self._model.entry_at(source_row)
+            full_key = _format_str_key(entry.category, entry.identifier)
+            if full_key:
+                refs_act = menu.addAction("Find All References")
+                refs_act.triggered.connect(
+                    lambda _chk=False, key=full_key: (
+                        self.find_references_requested.emit(key)
+                    ),
+                )
+        return menu
+
     def _build_ui(self) -> None:
         """Construct the toolbar, filter bar, virtualized table, and entry inspector."""
         root = QVBoxLayout(self)
@@ -518,10 +604,10 @@ class StrEditorTab(QWidget):
             "Filter by key, text, or comment...",
         )
         self._search_input.setClearButtonEnabled(True)
-        self._search_input.textChanged.connect(self._proxy_model.set_search_query)
+        self._search_input.textChanged.connect(self._on_search_changed)
 
         self._dups_only_cb = QCheckBox("Duplicates Only", self)
-        self._dups_only_cb.toggled.connect(self._proxy_model.set_duplicates_only)
+        self._dups_only_cb.toggled.connect(self._on_duplicates_only_toggled)
 
         self._add_btn = QPushButton("Add", self)
         self._add_btn.clicked.connect(self._on_add_entry)
@@ -563,6 +649,10 @@ class StrEditorTab(QWidget):
             StrColumn.TEXT_PREVIEW,
             QHeaderView.ResizeMode.Stretch,
         )
+        self._table_view.setContextMenuPolicy(
+            Qt.ContextMenuPolicy.CustomContextMenu,
+        )
+        self._table_view.customContextMenuRequested.connect(self._on_context_menu)
         self._table_view.selectionModel().currentChanged.connect(
             self._on_table_current_changed,
         )
@@ -759,6 +849,27 @@ class StrEditorTab(QWidget):
         cat = self._category_combo.itemData(index)
         self._proxy_model.set_category_filter(cat if isinstance(cat, str) else "")
         self._update_row_action_states()
+
+    @Slot(str)
+    def _on_search_changed(self, query: str) -> None:
+        """Update search filter and refresh reorder action enablement."""
+        self._proxy_model.set_search_query(query)
+        self._update_row_action_states()
+
+    @Slot(bool)
+    def _on_duplicates_only_toggled(self, enabled: bool) -> None:
+        """Toggle duplicates-only filter and refresh reorder action enablement."""
+        self._proxy_model.set_duplicates_only(enabled)
+        self._update_row_action_states()
+
+    @Slot(QPoint)
+    def _on_context_menu(self, position: QPoint) -> None:
+        """Display row context menu at the requested viewport coordinates."""
+        proxy_idx = self._table_view.indexAt(position)
+        source_row = self._proxy_model.source_row_from_proxy_index(proxy_idx)
+        menu = self.build_context_menu(source_row)
+        if menu.actions():
+            menu.exec(self._table_view.viewport().mapToGlobal(position))
 
     @Slot(QModelIndex, QModelIndex)
     def _on_table_current_changed(

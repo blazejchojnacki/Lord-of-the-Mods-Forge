@@ -25,7 +25,6 @@ from lotm_forge.core.errors import (
     IniValidationError,
     StrIOError,
     StrSecurityForgeError,
-    StrValidationError,
     raise_translated_ini_error,
     raise_translated_str_error,
 )
@@ -33,8 +32,6 @@ from lotm_forge.core.format_options import (
     IniFormatOptionsSpec,
     LineEnding,
     StrFormatOptionsSpec,
-    apply_line_ending,
-    encode_document_text,
 )
 from lotm_forge.core.ini_document import (
     MAX_INI_FILE_SIZE,
@@ -137,8 +134,8 @@ class FormatIniResult:
     encoding_warning : str | None
         Explicit warning if encoding fell back from legacy codec to UTF-8.
     session : IniDocumentSession | None, default=None
-        Freshly parsed session constructed off the UI thread for explicit
-        formatting (`JobCategory.USER`), or ``None`` for background previews.
+        Reserved compatibility field; always ``None`` because formatting callers
+        apply `formatted_bytes` through `FormatDocumentCommand`.
     """
 
     revision: int
@@ -164,8 +161,8 @@ class FormatStrResult:
     encoding_warning : str | None
         Explicit warning if encoding fell back from legacy codec to UTF-8.
     session : StrDocumentSession | None, default=None
-        Freshly parsed localization session constructed off the UI thread for
-        explicit formatting (`JobCategory.USER`), or ``None`` for previews.
+        Reserved compatibility field; always ``None`` because formatting callers
+        apply `formatted_bytes` through `FormatDocumentCommand`.
     """
 
     revision: int
@@ -589,7 +586,7 @@ class FormatIniJob(BaseJob):
     line_ending : LineEnding | None, default=None
         Explicit target line ending (defaults to `raw_bytes` detected ending).
     original_bytes : bytes | None, default=None
-        Baseline bytes preserved on the returned fresh `IniDocumentSession`.
+        Baseline bytes supplied while parsing `raw_bytes`.
     category : JobCategory, default=JobCategory.BACKGROUND
         Execution category (`BACKGROUND` for preview; `USER` for explicit format).
     """
@@ -635,39 +632,19 @@ class FormatIniJob(BaseJob):
             strict=False,
         )
         self.cancel_token.raise_if_cancelled(f"Cancelled {self.description}.")
+        formatted_bytes, warning = parsed.serialize_bytes(
+            self._options,
+            encoding=self._encoding,
+            line_ending=self._line_ending,
+        )
         formatted_text = parsed.render(self._options)
-        target_ending = (
-            self._line_ending if self._line_ending is not None else parsed.line_ending
-        )
-        target_encoding = (
-            self._encoding if self._encoding is not None else parsed.source_encoding
-        )
-        try:
-            formatted_bytes, warning = encode_document_text(
-                apply_line_ending(formatted_text, target_ending),
-                target_encoding,
-            )
-        except LookupError as exc:
-            raise IniValidationError(
-                f"Unsupported text encoding '{target_encoding}'.",
-                str(exc),
-            ) from exc
 
-        fresh_session: IniDocumentSession | None = None
-        if self.category == JobCategory.USER:
-            self.cancel_token.raise_if_cancelled(f"Cancelled {self.description}.")
-            fresh_session = IniDocumentSession.from_bytes(
-                self._name,
-                formatted_bytes,
-                original_bytes=parsed.original_bytes,
-                strict=False,
-            )
         return FormatIniResult(
             revision=self._revision,
             formatted_text=formatted_text,
             formatted_bytes=formatted_bytes,
             encoding_warning=warning,
-            session=fresh_session,
+            session=None,
         )
 
 
@@ -690,7 +667,7 @@ class FormatStrJob(BaseJob):
     line_ending : LineEnding | None, default=None
         Explicit target line ending (defaults to `raw_bytes` detected ending).
     original_bytes : bytes | None, default=None
-        Baseline bytes preserved on the returned fresh `StrDocumentSession`.
+        Baseline bytes supplied while parsing `raw_bytes`.
     category : JobCategory, default=JobCategory.BACKGROUND
         Execution category (`BACKGROUND` for preview; `USER` for explicit format).
     """
@@ -736,39 +713,19 @@ class FormatStrJob(BaseJob):
             strict=False,
         )
         self.cancel_token.raise_if_cancelled(f"Cancelled {self.description}.")
+        formatted_bytes, warning = parsed.serialize_bytes(
+            self._options,
+            encoding=self._encoding,
+            line_ending=self._line_ending,
+        )
         formatted_text = parsed.render(self._options)
-        target_ending = (
-            self._line_ending if self._line_ending is not None else parsed.line_ending
-        )
-        target_encoding = (
-            self._encoding if self._encoding is not None else parsed.source_encoding
-        )
-        try:
-            formatted_bytes, warning = encode_document_text(
-                apply_line_ending(formatted_text, target_ending),
-                target_encoding,
-            )
-        except LookupError as exc:
-            raise StrValidationError(
-                f"Unsupported text encoding '{target_encoding}'.",
-                str(exc),
-            ) from exc
 
-        fresh_session: StrDocumentSession | None = None
-        if self.category == JobCategory.USER:
-            self.cancel_token.raise_if_cancelled(f"Cancelled {self.description}.")
-            fresh_session = StrDocumentSession.from_bytes(
-                self._name,
-                formatted_bytes,
-                original_bytes=parsed.original_bytes,
-                strict=False,
-            )
         return FormatStrResult(
             revision=self._revision,
             formatted_text=formatted_text,
             formatted_bytes=formatted_bytes,
             encoding_warning=warning,
-            session=fresh_session,
+            session=None,
         )
 
 

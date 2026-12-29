@@ -387,7 +387,7 @@ def test_format_ini_and_str_jobs_revision_encoding_and_errors(
         assert ini_res.revision == 7
         assert ini_res.encoding_warning is not None
         assert b"\r\n" in ini_res.formatted_bytes
-        assert isinstance(ini_res.session, IniDocumentSession)
+        assert ini_res.session is None
 
         str_job = FormatStrJob(
             "lotr.str",
@@ -406,7 +406,7 @@ def test_format_ini_and_str_jobs_revision_encoding_and_errors(
         assert str_res.revision == 9
         assert str_res.encoding_warning is not None
         assert b"\r\n" not in str_res.formatted_bytes
-        assert isinstance(str_res.session, StrDocumentSession)
+        assert str_res.session is None
 
         # BACKGROUND preview category skips building a fresh session.
         bg_ini_job = FormatIniJob(
@@ -850,8 +850,7 @@ def test_ini_jobs_execute_synchronously_for_full_branch_coverage(
         original_bytes=b"Object Orig\r\nEnd\r\n",
         category=JobCategory.USER,
     ).execute()
-    assert isinstance(fmt_ini_user.session, IniDocumentSession)
-    assert fmt_ini_user.session.original_bytes == b"Object Orig\r\nEnd\r\n"
+    assert fmt_ini_user.session is None
     with pytest.raises(IniValidationError):
         FormatIniJob(
             "hero.ini",
@@ -880,8 +879,7 @@ def test_ini_jobs_execute_synchronously_for_full_branch_coverage(
         original_bytes=b'MISC:Orig\r\n"Orig"\r\nEND\r\n',
         category=JobCategory.USER,
     ).execute()
-    assert isinstance(fmt_str_user.session, StrDocumentSession)
-    assert fmt_str_user.session.original_bytes == b'MISC:Orig\r\n"Orig"\r\nEND\r\n'
+    assert fmt_str_user.session is None
     with pytest.raises(StrValidationError):
         FormatStrJob(
             "lotr.str",

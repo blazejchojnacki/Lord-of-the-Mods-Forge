@@ -50,8 +50,13 @@ from lotm_forge import APP_NAME, __version__
 from lotm_forge.core import LOTM_VERSION
 from lotm_forge.core.errors import ForgeError, SettingsError
 from lotm_forge.core.overlay import BigOverlaySession
-from lotm_forge.core.paths import normalize_path_key
-from lotm_forge.core.pipeline import ArchiveOrigin
+from lotm_forge.core.paths import (
+    is_same_or_nested_path,
+    normalize_path_key,
+    normalized_path_parts,
+    resolve_path,
+)
+from lotm_forge.core.pipeline import ArchiveOrigin, DiskOrigin
 from lotm_forge.core.session import (
     ArchiveEntryInfo,
     ArchiveSessionProtocol,
@@ -82,6 +87,7 @@ from .controllers.editor_controller import (
     EditorTab,
 )
 from .controllers.overlay_controller import OverlayController
+from .controllers.workspace_controller import WorkspaceController
 from .dialogs.format_options_dialog import FormatOptionsDialog, FormatOptionsResult
 from .dialogs.preferences_dialog import PreferencesDialog, PreferencesResult
 from .views.archive_tab import ArchiveTab
@@ -91,8 +97,11 @@ from .views.overlay_tab import OverlayTab
 from .views.preview_registry import PreviewRegistry
 from .views.previews import create_default_preview_registry
 from .views.str_editor_tab import StrEditorTab
+from .views.workspace_folder_tab import WorkspaceFolderTab
 from .widgets.job_status_strip import JobStatusStrip
 from .widgets.output_log_dock import OutputLogDock
+from .widgets.problems_dock import ProblemsDock
+from .widgets.references_dock import ReferencesDock
 from .widgets.tasks_dock import TasksDock
 from .widgets.welcome_view import WelcomeView
 
@@ -100,7 +109,13 @@ logger = logging.getLogger("lotm_forge.ui.main_window")
 
 _DEFAULT_WINDOW_WIDTH = 1280
 _DEFAULT_WINDOW_HEIGHT = 800
-_WORKSPACE_TAB_TYPES = (ArchiveTab, DiffTab, IniEditorTab, StrEditorTab)
+_WORKSPACE_TAB_TYPES = (
+    ArchiveTab,
+    WorkspaceFolderTab,
+    DiffTab,
+    IniEditorTab,
+    StrEditorTab,
+)
 
 
 def _directory_has_big_files(folder: Path) -> bool:
@@ -116,14 +131,30 @@ def _directory_has_big_files(folder: Path) -> bool:
         return False
 
 
+def _directory_is_mod_workspace(folder: Path) -> bool:
+    """Return whether `folder` looks like a loose-file mod workspace directory."""
+    try:
+        if not folder.is_dir():
+            return False
+        for child in folder.iterdir():
+            if child.is_dir() and child.name.lower() == "data":
+                return True
+            if child.is_file() and child.suffix.lower() in EDITABLE_CONFIG_EXTENSIONS:
+                return True
+        return False
+    except OSError:
+        return False
+
+
 def _extract_drop_targets(
     mime_data: QMimeData,
-) -> tuple[list[Path], list[Path], list[Path]]:
-    """Return ``(big_files, overlay_dirs, config_files)`` from a drop payload."""
+) -> tuple[list[Path], list[Path], list[Path], list[Path]]:
+    """Return ``(big_files, overlay_dirs, workspace_dirs, config_files)``."""
     if not mime_data.hasUrls():
-        return [], [], []
+        return [], [], [], []
     big_files: list[Path] = []
     overlay_dirs: list[Path] = []
+    workspace_dirs: list[Path] = []
     config_files: list[Path] = []
     for url in mime_data.urls():
         if not url.isLocalFile():
@@ -131,18 +162,22 @@ def _extract_drop_targets(
         candidate = Path(url.toLocalFile())
         if _directory_has_big_files(candidate):
             overlay_dirs.append(candidate)
+        elif _directory_is_mod_workspace(candidate):
+            workspace_dirs.append(candidate)
         elif not candidate.is_dir():
             suffix = candidate.suffix.lower()
             if suffix == ".big":
                 big_files.append(candidate)
             elif suffix in EDITABLE_CONFIG_EXTENSIONS:
                 config_files.append(candidate)
-    return big_files, overlay_dirs, config_files
+    return big_files, overlay_dirs, workspace_dirs, config_files
 
 
 def _extract_big_urls(mime_data: QMimeData) -> list[Path]:
     """Return local `.big` file paths present in a drag-and-drop payload."""
-    big_files, _overlay_dirs, _config_files = _extract_drop_targets(mime_data)
+    big_files, _overlay_dirs, _workspace_dirs, _config_files = _extract_drop_targets(
+        mime_data,
+    )
     return big_files
 
 
@@ -251,8 +286,9 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         self._tabs_by_key: dict[str, ArchiveTab] = {}
+        self._workspace_folders_by_key: dict[str, WorkspaceFolderTab] = {}
         self._workspace_id_by_tab: dict[int, str] = {}
-        self._workspace_tab_by_id: dict[str, ArchiveTab] = {}
+        self._workspace_tab_by_id: dict[str, ArchiveTab | WorkspaceFolderTab] = {}
         self._tab_leases: dict[int, tuple[str, ...]] = {}
         self._closing_leases: list[
             tuple[tuple[str, ...], tuple[ArchiveSessionProtocol, ...]]
@@ -267,6 +303,15 @@ class MainWindow(QMainWindow):
 
         self._build_central_widget()
         self._build_docks_and_status()
+        self._workspace_controller = WorkspaceController(
+            self._job_manager,
+            self._settings,
+            self._editor_controller,
+            self._problems_dock,
+            self._references_dock,
+            dialog_parent=self,
+            parent=self,
+        )
         self._build_actions_and_menus()
         self._connect_components()
         self._restore_window_layout()
@@ -313,6 +358,11 @@ class MainWindow(QMainWindow):
         return self._editor_controller
 
     @property
+    def workspace_controller(self) -> WorkspaceController:
+        """Workflow controller orchestrating workspace indexing and diagnostics."""
+        return self._workspace_controller
+
+    @property
     def undo_group(self) -> QUndoGroup:
         """Shared `QUndoGroup` synchronized with open editor tabs."""
         return self._undo_group
@@ -327,6 +377,12 @@ class MainWindow(QMainWindow):
         """Currently active `ArchiveTab` (including `OverlayTab`), or ``None``."""
         widget = self._tab_widget.currentWidget()
         return widget if isinstance(widget, ArchiveTab) else None
+
+    @property
+    def current_workspace_folder_tab(self) -> WorkspaceFolderTab | None:
+        """Currently active `WorkspaceFolderTab`, or ``None`` if another tab."""
+        widget = self._tab_widget.currentWidget()
+        return widget if isinstance(widget, WorkspaceFolderTab) else None
 
     @property
     def current_overlay_tab(self) -> OverlayTab | None:
@@ -362,6 +418,16 @@ class MainWindow(QMainWindow):
         return self._tasks_dock
 
     @property
+    def problems_dock(self) -> ProblemsDock:
+        """Collapsible workspace Problems dock widget."""
+        return self._problems_dock
+
+    @property
+    def references_dock(self) -> ReferencesDock:
+        """Collapsible workspace References dock widget."""
+        return self._references_dock
+
+    @property
     def status_strip(self) -> JobStatusStrip:
         """Status-bar background progress and cancellation strip."""
         return self._status_strip
@@ -387,6 +453,11 @@ class MainWindow(QMainWindow):
         return self._archive_menu
 
     @property
+    def workspace_menu(self) -> QMenu:
+        """Top-level Workspace `QMenu`."""
+        return self._workspace_menu
+
+    @property
     def recent_files_menu(self) -> QMenu:
         """File -> Recent Files submenu."""
         return self._recent_menu
@@ -402,6 +473,11 @@ class MainWindow(QMainWindow):
         return self._recent_overlays_menu
 
     @property
+    def recent_workspaces_menu(self) -> QMenu:
+        """File -> Open Recent Workspace submenu."""
+        return self._recent_workspaces_menu
+
+    @property
     def main_toolbar(self) -> QToolBar:
         """Primary application `QToolBar`."""
         return self._main_toolbar
@@ -410,6 +486,36 @@ class MainWindow(QMainWindow):
     def open_config_action(self) -> QAction:
         """Action opening a standalone `.ini`, `.inc`, or `.str` file."""
         return self._open_config_action
+
+    @property
+    def open_workspace_action(self) -> QAction:
+        """Action opening a loose-file mod workspace directory."""
+        return self._open_workspace_action
+
+    @property
+    def analyze_workspace_action(self) -> QAction:
+        """Action indexing and diagnosing the active workspace."""
+        return self._analyze_workspace_action
+
+    @property
+    def reindex_workspace_action(self) -> QAction:
+        """Action forcing a full re-index of the active workspace."""
+        return self._reindex_workspace_action
+
+    @property
+    def workspace_scope_action(self) -> QAction:
+        """Action opening Workspace Analysis Scope & Options."""
+        return self._workspace_scope_action
+
+    @property
+    def find_symbol_action(self) -> QAction:
+        """Action opening the Find Symbol / References picker."""
+        return self._find_symbol_action
+
+    @property
+    def resolve_load_order_action(self) -> QAction:
+        """Action opening the Resolve Game Load Order dialog."""
+        return self._resolve_load_order_action
 
     @property
     def save_action(self) -> QAction:
@@ -495,9 +601,28 @@ class MainWindow(QMainWindow):
         """Append a timestamped message line to the Output/Log dock."""
         self._log_dock.append_log(message, level=level)
 
-    def workspace_id_for_tab(self, tab: ArchiveTab) -> str | None:
+    def workspace_id_for_tab(self, tab: ArchiveTab | WorkspaceFolderTab) -> str | None:
         """Return the internal workspace identifier registered for `tab`."""
         return self._workspace_id_by_tab.get(id(tab))
+
+    def open_workspace_folder(
+        self,
+        dir_path: str | os.PathLike[str],
+    ) -> JobHandle | None:
+        """
+        Open a loose-file mod workspace directory in a `WorkspaceFolderTab`.
+
+        Parameters
+        ----------
+        dir_path : str | os.PathLike[str]
+            Mod directory on disk to scan and browse.
+
+        Returns
+        -------
+        JobHandle | None
+            Submitted `ScanWorkspaceFolderJob` handle, or ``None`` if focused/failed.
+        """
+        return self._workspace_controller.open_workspace_folder(dir_path)
 
     def open_config_file(
         self,
@@ -684,6 +809,7 @@ class MainWindow(QMainWindow):
             ws_id = self._workspace_id_by_tab.pop(id(widget), None)
             if ws_id is not None:
                 self._workspace_tab_by_id.pop(ws_id, None)
+                self._workspace_controller.unregister_workspace(ws_id)
                 detached = self._editor_controller.detach_workspace_editors(
                     ws_id,
                     widget.tab_title,
@@ -694,6 +820,16 @@ class MainWindow(QMainWindow):
                         f"Detached {detached} open editor tab(s) from closed "
                         f"workspace '{widget.tab_title}' (Save Copy As mode).",
                     )
+        elif isinstance(widget, WorkspaceFolderTab):
+            try:
+                folder_key = normalize_path_key(widget.root_dir)
+                self._workspace_folders_by_key.pop(folder_key, None)
+            except ForgeError:
+                pass
+            ws_id = self._workspace_id_by_tab.pop(id(widget), None)
+            if ws_id is not None:
+                self._workspace_tab_by_id.pop(ws_id, None)
+                self._workspace_controller.unregister_workspace(ws_id)
 
         lease_ids = self._tab_leases.pop(id(widget), ())
         sessions = widget.owned_sessions()
@@ -753,17 +889,26 @@ class MainWindow(QMainWindow):
         return True
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        """Accept drag gestures carrying `.big` files, overlay folders, or configs."""
-        big_files, overlay_dirs, config_files = _extract_drop_targets(event.mimeData())
-        if big_files or overlay_dirs or config_files:
+        """Accept drag gestures carrying BIGs, overlay/workspace dirs, or configs."""
+        big_files, overlay_dirs, workspace_dirs, config_files = _extract_drop_targets(
+            event.mimeData(),
+        )
+        if big_files or overlay_dirs or workspace_dirs or config_files:
             event.acceptProposedAction()
             return
         event.ignore()
 
     def dropEvent(self, event: QDropEvent) -> None:
-        """Open dropped `.big` archives, overlay folders, and config files."""
-        big_files, overlay_dirs, config_files = _extract_drop_targets(event.mimeData())
-        if not big_files and not overlay_dirs and not config_files:
+        """Open dropped BIGs, overlay dirs, mod workspace dirs, and config files."""
+        big_files, overlay_dirs, workspace_dirs, config_files = _extract_drop_targets(
+            event.mimeData(),
+        )
+        if (
+            not big_files
+            and not overlay_dirs
+            and not workspace_dirs
+            and not config_files
+        ):
             event.ignore()
             return
         event.acceptProposedAction()
@@ -771,6 +916,8 @@ class MainWindow(QMainWindow):
             self.open_archive(path)
         for folder in overlay_dirs:
             self._overlay_controller.open_overlay_directory(folder)
+        for ws_dir in workspace_dirs:
+            self.open_workspace_folder(ws_dir)
         for config_path in config_files:
             self.open_config_file(config_path)
 
@@ -869,11 +1016,17 @@ class MainWindow(QMainWindow):
         self._overlay_controller.mark_closing()
         self._diff_controller.mark_closing()
         self._editor_controller.mark_closing()
+        self._workspace_controller.mark_closing()
         self._capture_window_layout()
         self._save_settings()
         self.close_all_tabs(force=True)
-        if self._owns_job_manager:
+        can_release_handles = (
             self._job_manager.shutdown()
+            if self._owns_job_manager
+            else not self._job_manager.has_active_jobs()
+        )
+        if can_release_handles:
+            self._workspace_controller.release_retired_handles()
         self._release_closed_session_leases()
         super().closeEvent(event)
 
@@ -1038,6 +1191,8 @@ class MainWindow(QMainWindow):
             widget = self._tab_widget.widget(idx)
             if isinstance(widget, _WORKSPACE_TAB_TYPES):
                 widget.set_theme(theme)
+        self._problems_dock.set_theme(theme)
+        self._references_dock.set_theme(theme)
 
     def _update_preview_limits(
         self,
@@ -1075,13 +1230,26 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self._central_stack)
 
     def _build_docks_and_status(self) -> None:
-        """Attach Output Log, Background Tasks dock, and status-bar strip."""
+        """Attach Output Log, Tasks, Problems, References docks, and status strip."""
         self._log_dock = OutputLogDock(self)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self._log_dock)
 
         self._tasks_dock = TasksDock(self._job_manager, self)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self._tasks_dock)
         self._tasks_dock.hide()
+
+        self._problems_dock = ProblemsDock(self)
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self._problems_dock)
+        self.tabifyDockWidget(self._log_dock, self._problems_dock)
+        self._problems_dock.hide()
+
+        self._references_dock = ReferencesDock(self)
+        self.addDockWidget(
+            Qt.DockWidgetArea.BottomDockWidgetArea,
+            self._references_dock,
+        )
+        self.tabifyDockWidget(self._problems_dock, self._references_dock)
+        self._references_dock.hide()
 
         self._status_strip = JobStatusStrip(self._job_manager, self)
         bar = self.statusBar()
@@ -1100,6 +1268,55 @@ class MainWindow(QMainWindow):
             "Open a standalone .ini, .inc, or .str file in the structured editor",
         )
         self._open_config_action.triggered.connect(self._on_open_config_dialog)
+
+        self._open_workspace_action = QAction("Open Mod &Workspace...", self)
+        self._open_workspace_action.setShortcut(QKeySequence("Ctrl+Alt+W"))
+        self._open_workspace_action.setToolTip(
+            "Open a loose-file mod workspace directory for browsing and analysis",
+        )
+        self._open_workspace_action.triggered.connect(
+            self._on_open_workspace_dialog,
+        )
+
+        self._analyze_workspace_action = QAction("&Analyze Active Workspace", self)
+        self._analyze_workspace_action.setShortcut(QKeySequence("Ctrl+Shift+A"))
+        self._analyze_workspace_action.setToolTip(
+            "Index and run cross-file diagnostics on the active workspace",
+        )
+        self._analyze_workspace_action.triggered.connect(
+            self._on_analyze_workspace_action,
+        )
+
+        self._reindex_workspace_action = QAction("&Re-index Active Workspace", self)
+        self._reindex_workspace_action.setToolTip(
+            "Force a full rebuild of the active workspace index",
+        )
+        self._reindex_workspace_action.triggered.connect(
+            self._on_reindex_workspace_action,
+        )
+
+        self._workspace_scope_action = QAction("Analysis &Scope & Options...", self)
+        self._workspace_scope_action.setToolTip(
+            "Configure virtual root, glob filter, scripts, Lua dialect, and orphans",
+        )
+        self._workspace_scope_action.triggered.connect(
+            self._on_workspace_scope_action,
+        )
+
+        self._find_symbol_action = QAction("&Find Symbol / References...", self)
+        self._find_symbol_action.setShortcut(QKeySequence("Ctrl+Alt+F"))
+        self._find_symbol_action.setToolTip(
+            "Search indexed constructs, #define macros, .str keys, and .inc files",
+        )
+        self._find_symbol_action.triggered.connect(self._on_find_symbol_action)
+
+        self._resolve_load_order_action = QAction("Resolve Game Load &Order...", self)
+        self._resolve_load_order_action.setToolTip(
+            "Parse a SAGE game launch command line into resolved override layers",
+        )
+        self._resolve_load_order_action.triggered.connect(
+            self._workspace_controller.prompt_resolve_load_order,
+        )
 
         self._save_action = QAction("&Save", self)
         self._save_action.setShortcut(QKeySequence.StandardKey.Save)
@@ -1229,12 +1446,17 @@ class MainWindow(QMainWindow):
         self._file_menu = menu_bar.addMenu("&File")
         self._file_menu.addAction(self._open_action)
         self._file_menu.addAction(self._open_config_action)
+        self._file_menu.addAction(self._open_workspace_action)
         self._file_menu.addAction(self._open_overlay_dir_action)
         self._file_menu.addAction(self._open_custom_overlay_action)
         self._recent_menu = self._file_menu.addMenu("Open &Recent")
         self._rebuild_recent_menu()
         self._recent_configs_menu = self._file_menu.addMenu("Open Recent Con&fig")
         self._rebuild_recent_configs_menu()
+        self._recent_workspaces_menu = self._file_menu.addMenu(
+            "Open Recent &Workspace",
+        )
+        self._rebuild_recent_workspaces_menu()
         self._recent_overlays_menu = self._file_menu.addMenu("Open Recent O&verlay")
         self._rebuild_recent_overlays_menu()
         self._file_menu.addSeparator()
@@ -1266,9 +1488,20 @@ class MainWindow(QMainWindow):
         self._archive_menu.addSeparator()
         self._archive_menu.addAction(self._edit_load_order_action)
 
+        self._workspace_menu = menu_bar.addMenu("&Workspace")
+        self._workspace_menu.addAction(self._analyze_workspace_action)
+        self._workspace_menu.addAction(self._reindex_workspace_action)
+        self._workspace_menu.addAction(self._workspace_scope_action)
+        self._workspace_menu.addSeparator()
+        self._workspace_menu.addAction(self._find_symbol_action)
+        self._workspace_menu.addSeparator()
+        self._workspace_menu.addAction(self._resolve_load_order_action)
+
         self._view_menu = menu_bar.addMenu("&View")
         self._view_menu.addAction(self._log_dock.toggleViewAction())
         self._view_menu.addAction(self._tasks_dock.toggleViewAction())
+        self._view_menu.addAction(self._problems_dock.toggleViewAction())
+        self._view_menu.addAction(self._references_dock.toggleViewAction())
 
         self._help_menu = menu_bar.addMenu("&Help")
         self._help_menu.addAction(self._open_logs_action)
@@ -1303,6 +1536,9 @@ class MainWindow(QMainWindow):
         )
         self._welcome_view.open_overlay_requested.connect(
             self._on_open_custom_overlay_action,
+        )
+        self._welcome_view.open_workspace_requested.connect(
+            self._on_open_workspace_dialog,
         )
         self._welcome_view.compare_archives_requested.connect(
             self._on_compare_archives_action,
@@ -1363,6 +1599,22 @@ class MainWindow(QMainWindow):
         self._editor_controller.log_message.connect(self._log_dock.append_log)
         self._editor_controller.status_message.connect(self._on_status_message)
 
+        self._workspace_controller.workspace_folder_opened.connect(
+            self._on_workspace_folder_opened,
+        )
+        self._workspace_controller.focus_workspace_requested.connect(
+            self._on_focus_workspace_requested,
+        )
+        self._workspace_controller.open_overlay_archives_requested.connect(
+            self._on_open_overlay_archives_requested,
+        )
+        self._workspace_controller.recent_workspaces_changed.connect(
+            self._rebuild_recent_workspaces_menu,
+        )
+        self._workspace_controller.settings_changed.connect(self._save_settings)
+        self._workspace_controller.log_message.connect(self._log_dock.append_log)
+        self._workspace_controller.status_message.connect(self._on_status_message)
+
     @Slot()
     def _on_toggle_tasks_dock(self) -> None:
         """Toggle visibility of the Background Tasks dock panel."""
@@ -1391,6 +1643,9 @@ class MainWindow(QMainWindow):
             result.confirm_exit_with_active_jobs
         )
         self._settings.safe_extraction = result.safe_extraction
+        self._settings.workspace_auto_analyze_on_open = (
+            result.workspace_auto_analyze_on_open
+        )
 
         if theme_changed:
             self._apply_theme(result.theme)
@@ -1476,6 +1731,29 @@ class MainWindow(QMainWindow):
         clear_action = self._recent_overlays_menu.addAction("Clear Recent Overlays")
         clear_action.triggered.connect(self._on_clear_recent_overlays)
 
+    @Slot()
+    def _rebuild_recent_workspaces_menu(self) -> None:
+        """Populate File -> Open Recent Workspace from the settings MRU list."""
+        self._recent_workspaces_menu.clear()
+        if not self._settings.recent_workspaces:
+            empty_action = self._recent_workspaces_menu.addAction(
+                "(No recent workspaces)",
+            )
+            empty_action.setEnabled(False)
+            return
+
+        for dir_str in self._settings.recent_workspaces:
+            action = self._recent_workspaces_menu.addAction(dir_str)
+            action.triggered.connect(
+                lambda _checked=False, target=dir_str: self.open_workspace_folder(
+                    target,
+                ),
+            )
+
+        self._recent_workspaces_menu.addSeparator()
+        clear_action = self._recent_workspaces_menu.addAction("Clear Recent Workspaces")
+        clear_action.triggered.connect(self._on_clear_recent_workspaces)
+
     def _restore_window_layout(self) -> None:
         """Restore saved main window geometry and dock state when present."""
         if self._settings.window_geometry_b64:
@@ -1529,6 +1807,12 @@ class MainWindow(QMainWindow):
         self._export_patch_action.setEnabled(
             diff_tab is not None and diff_tab.summary.has_patchable_entries,
         )
+        active_ws_id = self._active_workspace_id()
+        has_ws = active_ws_id is not None
+        self._analyze_workspace_action.setEnabled(has_ws)
+        self._reindex_workspace_action.setEnabled(has_ws)
+        self._workspace_scope_action.setEnabled(has_ws)
+        self._find_symbol_action.setEnabled(has_ws)
 
         self._save_action.setEnabled(editor_tab is not None)
         self._save_copy_as_action.setEnabled(editor_tab is not None)
@@ -1639,12 +1923,16 @@ class MainWindow(QMainWindow):
         )
 
         workspace_id = uuid.uuid4().hex
+        tab.analyze_workspace_requested.connect(
+            lambda ws=workspace_id: self._on_analyze_workspace_requested(ws),
+        )
         tab_index = self._tab_widget.addTab(tab, tab.tab_title)
         self._tab_widget.setTabToolTip(tab_index, tab.tab_tooltip)
         self._tabs_by_key[key] = tab
         self._workspace_id_by_tab[id(tab)] = workspace_id
         self._workspace_tab_by_id[workspace_id] = tab
         self._tab_leases[id(tab)] = (lease_id,)
+        self._workspace_controller.register_workspace(workspace_id, tab)
         self._central_stack.setCurrentWidget(self._tab_widget)
         self._tab_widget.setCurrentIndex(tab_index)
         self._update_tab_actions()
@@ -1696,11 +1984,15 @@ class MainWindow(QMainWindow):
         )
 
         workspace_id = uuid.uuid4().hex
+        tab.analyze_workspace_requested.connect(
+            lambda ws=workspace_id: self._on_analyze_workspace_requested(ws),
+        )
         tab_index = self._tab_widget.addTab(tab, tab.tab_title)
         self._tab_widget.setTabToolTip(tab_index, tab.tab_tooltip)
         self._workspace_id_by_tab[id(tab)] = workspace_id
         self._workspace_tab_by_id[workspace_id] = tab
         self._tab_leases[id(tab)] = lease_ids
+        self._workspace_controller.register_workspace(workspace_id, tab)
         self._central_stack.setCurrentWidget(self._tab_widget)
         self._tab_widget.setCurrentIndex(tab_index)
         self._update_tab_actions()
@@ -1745,6 +2037,9 @@ class MainWindow(QMainWindow):
                 self._write_guard.release_open_archives(old_leases)
         elif old_leases:
             self._closing_leases.append((old_leases, (old_session,)))
+        ws_id = self._workspace_id_by_tab.get(id(target_tab))
+        if ws_id is not None:
+            self._workspace_controller.handle_workspace_reloaded(ws_id)
         self._update_tab_actions()
 
     @Slot(object)
@@ -1877,6 +2172,24 @@ class MainWindow(QMainWindow):
         tab.format_options_requested.connect(
             lambda tab_idx=initial_fmt_tab: self._on_format_options_requested(tab_idx),
         )
+        if isinstance(tab, IniEditorTab):
+            tab.find_references_requested.connect(
+                lambda kind, query, qual, target=tab: (
+                    self._on_ini_find_references_requested(target, kind, query, qual)
+                ),
+            )
+            tab.go_to_definition_requested.connect(
+                lambda kind, query, qual, target=tab: (
+                    self._on_ini_go_to_definition_requested(target, kind, query, qual)
+                ),
+            )
+        else:
+            tab.find_references_requested.connect(
+                lambda key, target=tab: self._on_str_find_references_requested(
+                    target,
+                    key,
+                ),
+            )
 
         tab_index = self._tab_widget.addTab(tab, tab.tab_title)
         self._tab_widget.setTabToolTip(tab_index, tab.tab_tooltip)
@@ -1907,7 +2220,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         """Sync `#stagedChangesBar` on the owning `ArchiveTab` or `OverlayTab`."""
         tab = self._workspace_tab_by_id.get(workspace_id)
-        if tab is not None:
+        if isinstance(tab, ArchiveTab):
             tab.update_staged_summary(count, total_bytes)
 
     def _on_tab_open_in_editor_requested(
@@ -2148,9 +2461,244 @@ class MainWindow(QMainWindow):
         self._rebuild_recent_overlays_menu()
         self._save_settings()
 
+    @Slot()
+    def _on_clear_recent_workspaces(self) -> None:
+        """Clear the recent mod workspace directories MRU list and persist."""
+        self._settings.recent_workspaces.clear()
+        self._rebuild_recent_workspaces_menu()
+        self._save_settings()
+
+    def _active_workspace_id(self) -> str | None:
+        """Resolve the workspace ID backing the currently focused tab, if any."""
+        return self._workspace_controller.resolve_workspace_for_widget(
+            self._tab_widget.currentWidget(),
+        )
+
+    @Slot(object, object)
+    def _on_workspace_folder_opened(
+        self,
+        root_dir: object,
+        tree_root: object,
+    ) -> None:
+        """Attach a scanned mod workspace directory as a `WorkspaceFolderTab`."""
+        if not isinstance(root_dir, Path) or not isinstance(tree_root, TreeNode):
+            return
+        if self._is_closing:
+            return
+        try:
+            key = normalize_path_key(root_dir)
+        except ForgeError:
+            return
+        existing = self._workspace_folders_by_key.get(key)
+        if existing is not None:
+            self._central_stack.setCurrentWidget(self._tab_widget)
+            self._tab_widget.setCurrentWidget(existing)
+            return
+
+        workspace_id = uuid.uuid4().hex
+        tab = WorkspaceFolderTab(
+            root_dir,
+            tree_root,
+            self._job_manager,
+            workspace_id=workspace_id,
+            preview_registry=self._preview_registry,
+            parent=self._tab_widget,
+        )
+        tab.set_theme(self._settings.theme)
+        tab.status_message.connect(self._on_tab_status_message)
+        tab.open_in_editor_requested.connect(self._on_workspace_open_in_editor)
+        tab.find_references_requested.connect(
+            lambda rel, ws=workspace_id: self._workspace_controller.trace_symbol(
+                ws,
+                "include",
+                rel,
+            ),
+        )
+        tab.analyze_workspace_requested.connect(
+            lambda ws=workspace_id: self._on_analyze_workspace_requested(ws),
+        )
+        tab.refresh_folder_requested.connect(
+            lambda target=tab: self._workspace_controller.refresh_workspace_folder(
+                target,
+            ),
+        )
+        tab.pack_folder_requested.connect(
+            lambda folder: self._controller.prompt_and_pack_directory(
+                initial_source_dir=folder,
+            ),
+        )
+
+        tab_index = self._tab_widget.addTab(tab, tab.tab_title)
+        self._tab_widget.setTabToolTip(tab_index, tab.tab_tooltip)
+        self._workspace_folders_by_key[key] = tab
+        self._workspace_id_by_tab[id(tab)] = workspace_id
+        self._workspace_tab_by_id[workspace_id] = tab
+        self._workspace_controller.register_workspace(workspace_id, tab)
+        self._central_stack.setCurrentWidget(self._tab_widget)
+        self._tab_widget.setCurrentIndex(tab_index)
+        self._update_tab_actions()
+
+    @Slot(object)
+    def _on_workspace_open_in_editor(self, file_path: object) -> None:
+        """Open a validated disk config path emitted by `WorkspaceFolderTab`."""
+        if isinstance(file_path, Path):
+            self.open_config_file(file_path)
+
+    @Slot(str)
+    def _on_focus_workspace_requested(self, workspace_id: str) -> None:
+        """Bring the tab matching `workspace_id` to the foreground."""
+        tab = self._workspace_tab_by_id.get(workspace_id)
+        if tab is None:
+            return
+        idx = self._tab_widget.indexOf(tab)
+        if idx >= 0:
+            self._central_stack.setCurrentWidget(self._tab_widget)
+            self._tab_widget.setCurrentIndex(idx)
+
+    @Slot(object)
+    def _on_open_overlay_archives_requested(self, archive_paths: object) -> None:
+        """Mount resolved archive paths from `ResolveLoadOrderDialog` as overlay."""
+        if isinstance(archive_paths, tuple) and archive_paths:
+            self._overlay_controller.open_overlay_archives(archive_paths)
+
+    def _on_analyze_workspace_requested(self, workspace_id: str) -> None:
+        """Show `ProblemsDock` and run analysis for `workspace_id`."""
+        self._problems_dock.setVisible(True)
+        self._problems_dock.raise_()
+        if not self._problems_dock.is_pinned:
+            self._problems_dock.set_current_workspace(workspace_id)
+        self._workspace_controller.analyze_workspace(workspace_id)
+
+    @Slot()
+    def _on_open_workspace_dialog(self) -> None:
+        """Prompt for a mod workspace directory and scan it off-thread."""
+        self._workspace_controller.prompt_open_workspace_folder()
+
+    @Slot()
+    def _on_analyze_workspace_action(self) -> None:
+        """Analyze the currently active workspace (Ctrl+Shift+A)."""
+        ws_id = self._active_workspace_id()
+        if ws_id is not None:
+            self._on_analyze_workspace_requested(ws_id)
+
+    @Slot()
+    def _on_reindex_workspace_action(self) -> None:
+        """Force a full re-index on the currently active workspace."""
+        ws_id = self._active_workspace_id()
+        if ws_id is not None:
+            self._problems_dock.setVisible(True)
+            self._problems_dock.raise_()
+            self._workspace_controller.analyze_workspace(ws_id, force_reindex=True)
+
+    @Slot()
+    def _on_workspace_scope_action(self) -> None:
+        """Open `WorkspaceAnalysisDialog` for the active workspace."""
+        ws_id = self._active_workspace_id()
+        if ws_id is not None:
+            self._workspace_controller.prompt_scope_options(ws_id)
+
+    @Slot()
+    def _on_find_symbol_action(self) -> None:
+        """Open `FindSymbolDialog` for the active workspace (Ctrl+Alt+F)."""
+        ws_id = self._active_workspace_id()
+        if ws_id is not None:
+            self._workspace_controller.prompt_find_symbol(ws_id)
+
+    def _on_ini_find_references_requested(
+        self,
+        tab: IniEditorTab,
+        kind: str,
+        query: str,
+        qualifier: str,
+    ) -> None:
+        """Trace construct/define/include references from an `IniEditorTab` menu."""
+        ws_id = self._workspace_controller.resolve_workspace_for_widget(tab)
+        if ws_id is None:
+            self.statusBar().showMessage(
+                "Open a parent workspace to find cross-file references.",
+                3_000,
+            )
+            return
+        if kind == "construct":
+            self._workspace_controller.trace_symbol(
+                ws_id,
+                "construct",
+                query,
+                block_class=qualifier or None,
+            )
+        elif kind == "define":
+            self._workspace_controller.trace_symbol(
+                ws_id,
+                "define",
+                query,
+                block_class=qualifier or None,
+            )
+        elif kind == "include":
+            self._workspace_controller.trace_symbol(
+                ws_id,
+                "include",
+                query,
+                block_class=qualifier or None,
+            )
+        elif kind == "str":
+            self._workspace_controller.trace_symbol(
+                ws_id,
+                "str",
+                query,
+            )
+
+    def _on_ini_go_to_definition_requested(
+        self,
+        tab: IniEditorTab,
+        kind: str,
+        query: str,
+        qualifier: str,
+    ) -> None:
+        """Jump to a symbol definition or `#include` file from `IniEditorTab`."""
+        ws_id = self._workspace_controller.resolve_workspace_for_widget(tab)
+        if ws_id is None:
+            self.statusBar().showMessage(
+                "Open a parent workspace to resolve definitions.",
+                3_000,
+            )
+            return
+        source_path = ""
+        if isinstance(tab.origin, ArchiveOrigin):
+            source_path = tab.origin.entry_name
+        elif isinstance(tab.origin, DiskOrigin):
+            ws_tab = self._workspace_tab_by_id.get(ws_id)
+            if isinstance(ws_tab, WorkspaceFolderTab):
+                try:
+                    resolved = resolve_path(tab.origin.file_path)
+                    file_parts = normalized_path_parts(resolved)
+                    root_parts = normalized_path_parts(ws_tab.root_dir)
+                    if is_same_or_nested_path(file_parts, root_parts):
+                        source_path = "\\".join(resolved.parts[len(root_parts) :])
+                except ForgeError:
+                    source_path = ""
+        self._workspace_controller.go_to_definition(
+            ws_id,
+            kind,
+            query,
+            qualifier,
+            source_path=source_path,
+        )
+
+    def _on_str_find_references_requested(self, tab: StrEditorTab, key: str) -> None:
+        """Trace `.str` key references from a `StrEditorTab` context menu."""
+        ws_id = self._workspace_controller.resolve_workspace_for_widget(tab)
+        if ws_id is None:
+            self.statusBar().showMessage(
+                "Open a parent workspace to find cross-file references.",
+                3_000,
+            )
+            return
+        self._workspace_controller.trace_symbol(ws_id, "str", key)
+
     @Slot(int)
     def _on_current_tab_changed(self, _index: int) -> None:
-        """Update window title and action states when switching tabs."""
+        """Update window title, action states, and unpinned docks on tab change."""
+        self._workspace_controller.sync_active_tab(self._tab_widget.currentWidget())
         self._update_tab_actions()
 
 

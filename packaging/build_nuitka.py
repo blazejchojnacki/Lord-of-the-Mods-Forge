@@ -37,7 +37,7 @@ DEFAULT_ICON_PATH = (
 DEFAULT_COMPANY_NAME = "Błażej Chojnacki"
 DEFAULT_FILE_DESCRIPTION = (
     "Desktop modding workbench for EA Battle for Middle-earth BIG4 archives, "
-    "INI/INC configs, and STR localization files"
+    "INI/INC/STR editors, and cross-file workspace diagnostics"
 )
 DEFAULT_COPYRIGHT = (
     "Copyright (c) 2026 Błażej Chojnacki. Licensed under GPL-3.0-or-later."
@@ -212,6 +212,7 @@ def build_nuitka_command(config: BuildConfig) -> list[str]:
         "--enable-plugin=pyside6",
         "--include-package=lotm",
         "--include-package=lotm_forge",
+        f"--include-distribution-metadata={APP_SHORT_NAME}",
         "--include-package-data=lotm_forge.ui.resources.themes:*.qss",
         "--include-package-data=lotm_forge.ui.resources.icons:*.ico",
         "--assume-yes-for-downloads",

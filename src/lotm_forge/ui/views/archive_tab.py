@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from lotm_forge.core.errors import ForgeError
+from lotm_forge.core.paths import normalize_virtual_path
 from lotm_forge.core.session import ArchiveEntryInfo, ArchiveSessionProtocol
 from lotm_forge.core.tree_builder import TreeNode
 from lotm_forge.ui.models.archive_tree_model import (
@@ -87,6 +88,8 @@ class ArchiveTab(QWidget):
         Emitted when the user clicks 'Export Patch (.big)...' in the staged bar.
     discard_staged_requested : Signal()
         Emitted when the user clicks 'Discard Staged' in the staged bar.
+    analyze_workspace_requested : Signal()
+        Emitted when the user triggers workspace analysis from this tab.
     status_message : Signal(str)
         Emitted with short informational status messages for the status bar.
     """
@@ -97,6 +100,7 @@ class ArchiveTab(QWidget):
     open_in_editor_requested = Signal(object)
     export_staged_requested = Signal()
     discard_staged_requested = Signal()
+    analyze_workspace_requested = Signal()
     status_message = Signal(str)
 
     def __init__(
@@ -285,7 +289,71 @@ class ArchiveTab(QWidget):
 
         extract_all_action = menu.addAction("Extract All...")
         extract_all_action.triggered.connect(self.extract_all_requested.emit)
+        menu.addSeparator()
+        analyze_action = menu.addAction("Analyze Workspace")
+        analyze_action.triggered.connect(self.analyze_workspace_requested.emit)
         return menu
+
+    def select_virtual_path(self, virtual_path: str) -> bool:
+        """
+        Expand ancestors and select the node matching `virtual_path`.
+
+        Parameters
+        ----------
+        virtual_path : str
+            Archive-internal path using ``\\`` or ``/`` separators.
+
+        Returns
+        -------
+        bool
+            ``True`` if a matching node was found and selected.
+        """
+        target_key = "\\".join(normalize_virtual_path(virtual_path)).casefold()
+        if not target_key:
+            return False
+        source_index = self._find_source_index_by_key(QModelIndex(), target_key)
+        if not source_index.isValid():
+            return False
+        proxy_index = self._proxy_model.mapFromSource(source_index)
+        if not proxy_index.isValid():
+            self._clear_filters()
+            proxy_index = self._proxy_model.mapFromSource(source_index)
+        if not proxy_index.isValid():
+            return False
+        parent = proxy_index.parent()
+        while parent.isValid():
+            self._tree_view.expand(parent)
+            parent = parent.parent()
+        self._tree_view.setCurrentIndex(proxy_index)
+        self._tree_view.scrollTo(proxy_index)
+        return True
+
+    def _clear_filters(self) -> None:
+        """Clear active tree filters so hidden target nodes become visible."""
+        if self._search_input.text():
+            self._search_input.clear()
+
+    def _find_source_index_by_key(
+        self,
+        parent: QModelIndex,
+        target_key: str,
+    ) -> QModelIndex:
+        """Recursively locate the source model index matching `target_key`."""
+        rows = self._tree_model.rowCount(parent)
+        for row in range(rows):
+            idx = self._tree_model.index(row, ArchiveColumn.NAME, parent)
+            node = self._tree_model.node_from_index(idx)
+            if node is not None:
+                node_key = "\\".join(
+                    normalize_virtual_path(node.virtual_path),
+                ).casefold()
+                if node_key == target_key:
+                    return idx
+                if node.is_dir:
+                    nested = self._find_source_index_by_key(idx, target_key)
+                    if nested.isValid():
+                        return nested
+        return QModelIndex()
 
     def _build_ui(self) -> None:
         """Assemble the split tree-browser and preview layout."""
@@ -321,9 +389,14 @@ class ArchiveTab(QWidget):
         collapse_btn.setToolTip("Collapse all folders")
         collapse_btn.clicked.connect(self._on_collapse_all)
 
+        analyze_btn = QPushButton("Analyze", left_pane)
+        analyze_btn.setToolTip("Index and diagnose this workspace (Ctrl+Shift+A)")
+        analyze_btn.clicked.connect(self.analyze_workspace_requested.emit)
+
         search_row.addWidget(self._search_input, stretch=1)
         search_row.addWidget(expand_btn)
         search_row.addWidget(collapse_btn)
+        search_row.addWidget(analyze_btn)
 
         self._tree_view = QTreeView(left_pane)
         self._tree_view.setModel(self._proxy_model)

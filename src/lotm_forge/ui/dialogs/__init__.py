@@ -23,6 +23,12 @@ from .export_staged_patch_dialog import (
     ExportStagedPatchDialog,
     ExportStagedPatchRequest,
 )
+from .find_symbol_dialog import (
+    FindSymbolDialog,
+    FindSymbolResult,
+    SymbolAction,
+    score_symbol_match,
+)
 from .format_options_dialog import FormatOptionsDialog, FormatOptionsResult
 from .overlay_dialog import (
     OverlayConfigDialog,
@@ -36,6 +42,12 @@ from .pack_dialog import (
     validate_pack_paths,
 )
 from .preferences_dialog import PreferencesDialog, PreferencesResult
+from .resolve_load_order_dialog import (
+    LoadOrderAction,
+    ResolveLoadOrderDialog,
+    ResolveLoadOrderDialogResult,
+)
+from .workspace_analysis_dialog import WorkspaceAnalysisDialog
 
 __all__ = [
     "CompareArchivesDialog",
@@ -44,8 +56,11 @@ __all__ = [
     "ExportPatchRequest",
     "ExportStagedPatchDialog",
     "ExportStagedPatchRequest",
+    "FindSymbolDialog",
+    "FindSymbolResult",
     "FormatOptionsDialog",
     "FormatOptionsResult",
+    "LoadOrderAction",
     "OverlayConfigDialog",
     "OverlayRequest",
     "OverwriteConflictDialog",
@@ -53,6 +68,11 @@ __all__ = [
     "PackRequest",
     "PreferencesDialog",
     "PreferencesResult",
+    "ResolveLoadOrderDialog",
+    "ResolveLoadOrderDialogResult",
+    "SymbolAction",
+    "WorkspaceAnalysisDialog",
+    "score_symbol_match",
     "validate_compare_paths",
     "validate_overlay_paths",
     "validate_pack_paths",

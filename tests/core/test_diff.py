@@ -1,6 +1,6 @@
 """
 @file tests/core/test_diff.py
-@brief Unit and lotm 0.8.0 contract tests for BigDiffService, compare_archives,
+@brief Unit and contract tests for BigDiffService, compare_archives,
        and create_delta_patch.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>

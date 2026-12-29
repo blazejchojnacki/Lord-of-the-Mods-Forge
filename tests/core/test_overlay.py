@@ -1,6 +1,6 @@
 """
 @file tests/core/test_overlay.py
-@brief Unit and lotm 0.8.0 contract tests for BigOverlaySession.
+@brief Unit and contract tests for BigOverlaySession.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods Forge (lotm-forge) project.
@@ -9,7 +9,6 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
-import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -84,8 +83,8 @@ class _FakeNativeOverlay:
         self.find_overwrites_fn: Callable[[Path, str], list[Any]] | None = None
         self.extract_all_fn: Callable[..., None] | None = None
         self.read_entry_fn: Callable[[str, int | None], bytes] | None = None
-        self.stream_entry_fn: (
-            Callable[[str, Callable[[memoryview], bool | None]], None] | None
+        self.extract_entry_to_file_fn: (
+            Callable[[str, Path, Callable[[Any], bool] | None, bool], int] | None
         ) = None
 
     def close(self) -> None:
@@ -133,13 +132,21 @@ class _FakeNativeOverlay:
         assert self.read_entry_fn is not None
         return self.read_entry_fn(entry_name, max_bytes)
 
-    def stream_entry(
+    def extract_entry_to_file(
         self,
         entry_name: str,
-        chunk_callback: Callable[[memoryview], bool | None],
-    ) -> None:
-        assert self.stream_entry_fn is not None
-        self.stream_entry_fn(entry_name, chunk_callback)
+        destination_file: Path,
+        *,
+        progress_callback: Callable[[Any], bool] | None = None,
+        atomic: bool = True,
+    ) -> int:
+        assert self.extract_entry_to_file_fn is not None
+        return self.extract_entry_to_file_fn(
+            entry_name,
+            destination_file,
+            progress_callback,
+            atomic,
+        )
 
 
 def test_overlay_from_directory_and_from_archives_contract(tmp_path: Path) -> None:
@@ -457,13 +464,21 @@ def test_overlay_error_translation_and_edge_branches(
     assert payload.data == b"abcdefgh"
     assert payload.truncated is True
 
-    def fail_temp(*_args: Any, **_kwargs: Any) -> Any:
+    atomic_flags: list[bool] = []
+
+    def fail_extract(
+        _entry_name: str,
+        _destination_file: Path,
+        _progress_callback: Callable[[Any], bool] | None,
+        atomic: bool,
+    ) -> int:
+        atomic_flags.append(atomic)
         raise OSError("temp denied")
 
-    with monkeypatch.context() as mp:
-        mp.setattr(tempfile, "NamedTemporaryFile", fail_temp)
-        with pytest.raises(ArchiveIOError):
-            session.extract_entry_to_file("big.ini", tmp_path / "never.ini")
+    fake.extract_entry_to_file_fn = fail_extract
+    with pytest.raises(ArchiveIOError):
+        session.extract_entry_to_file("big.ini", tmp_path / "never.ini")
+    assert atomic_flags == [True]
 
     # Closing an already-closed underlying native overlay is a safe no-op.
     fake.closed = True

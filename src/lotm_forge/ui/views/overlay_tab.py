@@ -107,6 +107,14 @@ class OverlayTab(ArchiveTab):
         """Summary text displayed in the overlay header strip."""
         return self._summary_label.text()
 
+    def _clear_filters(self) -> None:
+        """Clear search, overridden-only, and source-archive overlay filters."""
+        super()._clear_filters()
+        if self._overridden_only_cb.isChecked():
+            self._overridden_only_cb.setChecked(False)
+        if self._source_combo.currentIndex() != 0:
+            self._source_combo.setCurrentIndex(0)
+
     @property
     def tab_tooltip(self) -> str:
         """Detailed tooltip listing the overlay's source folder and load order."""

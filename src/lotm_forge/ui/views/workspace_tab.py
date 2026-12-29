@@ -21,9 +21,9 @@ class WorkspaceTabProtocol(Protocol):
     """
     Common lifecycle and chrome contract implemented by all workspace tabs.
 
-    Implemented by `ArchiveTab`, `OverlayTab`, `DiffTab`, `IniEditorTab`,
-    and `StrEditorTab` so `MainWindow` can coordinate tab titles, themes,
-    dirty state, undo stacks, and teardown uniformly.
+    Implemented by `ArchiveTab`, `OverlayTab`, `DiffTab`, `WorkspaceFolderTab`,
+    `IniEditorTab`, and `StrEditorTab` so `MainWindow` can coordinate tab titles,
+    themes, dirty state, undo stacks, and teardown uniformly.
     """
 
     @property

@@ -1,0 +1,175 @@
+# Digest manifest for Lord of the Mods Forge (lotm-forge)
+# Format: YAML (project, version, groups, exclude)
+
+project: lotm-forge
+version: "0.4.0"
+
+groups:
+
+  project_workers:
+    - .gitattributes
+    - .github/dependabot.yml
+    - .github/workflows/ci.yml
+    - .github/workflows/release.yml
+    - .gitignore
+    - README.md
+    - SECURITY.md
+    - THIRD_PARTY_NOTICES.md
+    - docs/CHANGELOG.md
+    - docs/ROADMAP.md
+    - packaging/build_nuitka.py
+    - packaging/entry_point.py
+    - pyproject.toml
+    - src/lotm_forge/__init__.py
+    - src/lotm_forge/__main__.py
+    - src/lotm_forge/app.py
+    - src/lotm_forge/py.typed
+    - src/lotm_forge/workers/__init__.py
+    - src/lotm_forge/workers/archive_jobs.py
+    - src/lotm_forge/workers/diff_jobs.py
+    - src/lotm_forge/workers/ini_jobs.py
+    - src/lotm_forge/workers/job_manager.py
+    - src/lotm_forge/workers/overlay_jobs.py
+    - src/lotm_forge/workers/workspace_jobs.py
+
+  core:
+    - src/lotm_forge/core/__init__.py
+    - src/lotm_forge/core/diff.py
+    - src/lotm_forge/core/errors.py
+    - src/lotm_forge/core/format_options.py
+    - src/lotm_forge/core/ini_document.py
+    - src/lotm_forge/core/ini_schema.py
+    - src/lotm_forge/core/overlay.py
+    - src/lotm_forge/core/paths.py
+    - src/lotm_forge/core/pipeline.py
+    - src/lotm_forge/core/session.py
+    - src/lotm_forge/core/settings.py
+    - src/lotm_forge/core/str_document.py
+    - src/lotm_forge/core/tree_builder.py
+    - src/lotm_forge/core/workspace.py
+    - src/lotm_forge/core/write_guard.py
+
+  ui_shell:
+    - src/lotm_forge/ui/__init__.py
+    - src/lotm_forge/ui/main_window.py
+    - src/lotm_forge/ui/controllers/__init__.py
+    - src/lotm_forge/ui/controllers/archive_controller.py
+    - src/lotm_forge/ui/controllers/diff_controller.py
+    - src/lotm_forge/ui/controllers/editor_controller.py
+    - src/lotm_forge/ui/controllers/overlay_controller.py
+    - src/lotm_forge/ui/controllers/workspace_controller.py
+
+  ui_dialogs_widgets:
+    - src/lotm_forge/ui/dialogs/__init__.py
+    - src/lotm_forge/ui/dialogs/compare_dialog.py
+    - src/lotm_forge/ui/dialogs/export_patch_dialog.py
+    - src/lotm_forge/ui/dialogs/export_staged_patch_dialog.py
+    - src/lotm_forge/ui/dialogs/find_symbol_dialog.py
+    - src/lotm_forge/ui/dialogs/format_options_dialog.py
+    - src/lotm_forge/ui/dialogs/overlay_dialog.py
+    - src/lotm_forge/ui/dialogs/overwrite_conflict_dialog.py
+    - src/lotm_forge/ui/dialogs/pack_dialog.py
+    - src/lotm_forge/ui/dialogs/preferences_dialog.py
+    - src/lotm_forge/ui/dialogs/resolve_load_order_dialog.py
+    - src/lotm_forge/ui/dialogs/workspace_analysis_dialog.py
+    - src/lotm_forge/ui/resources/__init__.py
+    - src/lotm_forge/ui/resources/icons/__init__.py
+    - src/lotm_forge/ui/resources/themes/__init__.py
+    - src/lotm_forge/ui/resources/themes/dark.qss
+    - src/lotm_forge/ui/resources/themes/light.qss
+    - src/lotm_forge/ui/widgets/__init__.py
+    - src/lotm_forge/ui/widgets/job_status_strip.py
+    - src/lotm_forge/ui/widgets/output_log_dock.py
+    - src/lotm_forge/ui/widgets/problems_dock.py
+    - src/lotm_forge/ui/widgets/references_dock.py
+    - src/lotm_forge/ui/widgets/tasks_dock.py
+    - src/lotm_forge/ui/widgets/welcome_view.py
+
+  ui_models_commands:
+    - src/lotm_forge/ui/commands/__init__.py
+    - src/lotm_forge/ui/commands/ini_commands.py
+    - src/lotm_forge/ui/models/__init__.py
+    - src/lotm_forge/ui/models/archive_tree_model.py
+    - src/lotm_forge/ui/models/diff_table_model.py
+    - src/lotm_forge/ui/models/ini_ast_model.py
+    - src/lotm_forge/ui/models/problems_model.py
+    - src/lotm_forge/ui/models/references_model.py
+    - src/lotm_forge/ui/models/str_table_model.py
+
+  ui_views:
+    - src/lotm_forge/ui/views/__init__.py
+    - src/lotm_forge/ui/views/archive_tab.py
+    - src/lotm_forge/ui/views/diff_tab.py
+    - src/lotm_forge/ui/views/ini_editor_tab.py
+    - src/lotm_forge/ui/views/overlay_tab.py
+    - src/lotm_forge/ui/views/preview_registry.py
+    - src/lotm_forge/ui/views/previews/__init__.py
+    - src/lotm_forge/ui/views/previews/hex_preview.py
+    - src/lotm_forge/ui/views/previews/ini_preview.py
+    - src/lotm_forge/ui/views/previews/sage_highlighter.py
+    - src/lotm_forge/ui/views/previews/str_preview.py
+    - src/lotm_forge/ui/views/previews/text_preview.py
+    - src/lotm_forge/ui/views/str_editor_tab.py
+    - src/lotm_forge/ui/views/workspace_folder_tab.py
+    - src/lotm_forge/ui/views/workspace_tab.py
+
+  tests_core_workers:
+    - tests/__init__.py
+    - tests/test_entry_point.py
+    - tests/test_lotm_contract.py
+    - tests/test_packaging.py
+    - tests/core/__init__.py
+    - tests/core/test_diff.py
+    - tests/core/test_errors.py
+    - tests/core/test_ini_document.py
+    - tests/core/test_ini_schema.py
+    - tests/core/test_overlay.py
+    - tests/core/test_paths.py
+    - tests/core/test_pipeline.py
+    - tests/core/test_session_helpers.py
+    - tests/core/test_settings.py
+    - tests/core/test_str_document.py
+    - tests/core/test_tree_builder.py
+    - tests/core/test_workspace.py
+    - tests/core/test_write_guard.py
+    - tests/workers/__init__.py
+    - tests/workers/test_archive_jobs.py
+    - tests/workers/test_diff_jobs.py
+    - tests/workers/test_ini_jobs.py
+    - tests/workers/test_job_manager.py
+    - tests/workers/test_overlay_jobs.py
+    - tests/workers/test_workspace_jobs.py
+
+  tests_ui_archive:
+    - tests/ui/__init__.py
+    - tests/ui/test_app.py
+    - tests/ui/test_archive_controller.py
+    - tests/ui/test_archive_tab.py
+    - tests/ui/test_archive_tree_model.py
+    - tests/ui/test_diff_ui.py
+    - tests/ui/test_extraction.py
+    - tests/ui/test_main_window.py
+    - tests/ui/test_overlay_ui.py
+    - tests/ui/test_pack_dialog.py
+    - tests/ui/test_preferences_dialog.py
+    - tests/ui/test_previews.py
+    - tests/ui/test_widgets.py
+
+  tests_ui_editors_workspace:
+    - tests/ui/test_editor_controller.py
+    - tests/ui/test_editor_dialogs.py
+    - tests/ui/test_editor_tabs.py
+    - tests/ui/test_ini_ast_model.py
+    - tests/ui/test_ini_commands.py
+    - tests/ui/test_ini_str_previews.py
+    - tests/ui/test_main_window_editors.py
+    - tests/ui/test_main_window_workspace.py
+    - tests/ui/test_str_table_model.py
+    - tests/ui/test_workspace_controller.py
+    - tests/ui/test_workspace_docks_dialogs.py
+    - tests/ui/test_workspace_folder_tab.py
+    - tests/ui/test_workspace_models.py
+
+exclude:
+  - LICENSE
+  - src/lotm_forge/ui/resources/icons/icon.ico

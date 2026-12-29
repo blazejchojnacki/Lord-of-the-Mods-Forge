@@ -46,6 +46,14 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Enable verbose debug logging.",
     )
     parser.add_argument(
+        "--workspace",
+        action="append",
+        type=Path,
+        default=[],
+        metavar="DIR",
+        help=("Open a loose-file mod workspace directory on startup (repeatable)."),
+    )
+    parser.add_argument(
         "--overlay",
         action="append",
         type=Path,
@@ -115,6 +123,7 @@ def _configure_logging(logs_dir: Path, *, debug: bool) -> TextIO | None:
 def _launch_gui(
     initial_archives: list[Path],
     *,
+    initial_workspaces: Sequence[Path] = (),
     initial_overlays: Sequence[Path] = (),
     initial_diffs: Sequence[tuple[Path, Path]] = (),
 ) -> int:
@@ -122,15 +131,17 @@ def _launch_gui(
     from lotm_forge.app import run_app
 
     logger.info(
-        "Launching %s %s (archives: %d, overlays: %d, diffs: %d).",
+        "Launching %s %s (archives: %d, workspaces: %d, overlays: %d, diffs: %d).",
         APP_NAME,
         __version__,
         len(initial_archives),
+        len(initial_workspaces),
         len(initial_overlays),
         len(initial_diffs),
     )
     return run_app(
         initial_archives,
+        initial_workspaces=initial_workspaces,
         initial_overlays=initial_overlays,
         initial_diffs=initial_diffs,
     )
@@ -159,6 +170,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return _launch_gui(
             args.archives,
+            initial_workspaces=args.workspace,
             initial_overlays=args.overlay,
             initial_diffs=diff_pairs,
         )

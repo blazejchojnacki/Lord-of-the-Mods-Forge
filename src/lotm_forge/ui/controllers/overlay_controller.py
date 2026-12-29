@@ -131,11 +131,35 @@ class OverlayController(QObject):
             Submitted job handle, or ``None`` if submission failed.
         """
         folder = Path(dir_path)
+        opening_leases: tuple[str, ...] = ()
+        try:
+            candidates = (
+                tuple(
+                    sorted(
+                        p
+                        for p in folder.iterdir()
+                        if p.is_file() and p.suffix.lower() == ".big"
+                    ),
+                )
+                if folder.is_dir()
+                else ()
+            )
+        except OSError:
+            candidates = ()
+        if candidates:
+            try:
+                opening_leases = self._write_guard.acquire_open_archives(candidates)
+            except ForgeError as exc:
+                self.log_message.emit(str(exc), "ERROR")
+                self.status_message.emit(exc.user_message, 5_000)
+                self.show_error_dialog("Open Overlay Failed", exc)
+                return None
+
         job = OpenOverlayJob(folder, overlay_factory=self._overlay_factory)
         return self._submit_overlay_job(
             job,
             label=f"overlay directory '{folder.name}'",
-            opening_leases=(),
+            opening_leases=opening_leases,
             reload_target=None,
             remember_dir=folder,
             recent_directory=folder,

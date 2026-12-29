@@ -114,6 +114,13 @@ def test_load_theme_stylesheet_dark_light_and_oserror(
     assert load_theme_stylesheet("  DARK ") == dark_qss
     assert "QLabel#welcomeTitleLabel" in light_qss
     assert "QLabel#validationErrorLabel" in light_qss
+    for selector in (
+        "QFrame#staleIndexBanner",
+        "QFrame#duplicateChainPane",
+        "QPushButton#problemChipButton",
+    ):
+        assert selector in dark_qss
+        assert selector in light_qss
     assert load_theme_stylesheet("  LIGHT ") == light_qss
     assert load_theme_stylesheet("unknown") == ""
 
@@ -271,6 +278,7 @@ def test_run_app_launches_window_opens_archives_and_cleans_up(
     events: list[str] = []
     opened_paths: list[Path] = []
     opened_configs: list[Path] = []
+    opened_workspaces: list[Path] = []
     opened_overlays: list[Path] = []
     opened_diffs: list[tuple[Path, Path]] = []
     applied_themes: list[str] = []
@@ -313,6 +321,9 @@ def test_run_app_launches_window_opens_archives_and_cleans_up(
 
         def open_config_file(self, path: Path) -> None:
             opened_configs.append(path)
+
+        def open_workspace_folder(self, folder: Path) -> None:
+            opened_workspaces.append(folder)
 
         def deleteLater(self) -> None:
             events.append("deleteLater")
@@ -366,10 +377,12 @@ def test_run_app_launches_window_opens_archives_and_cleans_up(
         tmp_path / "lotr.str",
         tmp_path / "b.big",
     ]
+    workspaces = [tmp_path / "my_mod"]
     overlays = [tmp_path / "game_dir"]
     diffs = [(tmp_path / "base.big", tmp_path / "target.big")]
     code = run_app(
         archives,
+        initial_workspaces=workspaces,
         initial_overlays=overlays,
         initial_diffs=diffs,
         settings_store=store,
@@ -384,6 +397,7 @@ def test_run_app_launches_window_opens_archives_and_cleans_up(
         tmp_path / "common.inc",
         tmp_path / "lotr.str",
     ]
+    assert opened_workspaces == workspaces
     assert opened_overlays == overlays
     assert opened_diffs == diffs
     assert events == [

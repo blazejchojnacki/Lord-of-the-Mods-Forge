@@ -1,6 +1,6 @@
 """
 @file tests/test_lotm_contract.py
-@brief Thin integration smoke test verifying the PyPI lotm 0.8.0 API contract.
+@brief Thin integration smoke test verifying the lotm API contract.
 
 Copyright (c) 2026 Błażej Chojnacki <blazej.chojnacki@outlook.com>
 Part of the Lord of the Mods Forge (lotm-forge) project.
@@ -23,9 +23,22 @@ from lotm_forge.core.errors import (
     ArchiveNotFoundError,
     ArchiveValidationError,
     OperationCancelledError,
+    WorkspaceError,
 )
+from lotm_forge.core.ini_document import IniDocumentSession
+from lotm_forge.core.ini_schema import IniSchemaValidator
 from lotm_forge.core.overlay import BigOverlaySession
 from lotm_forge.core.session import BigArchiveSession, ProgressInfo, pack_directory
+from lotm_forge.core.str_document import StrDocumentSession
+from lotm_forge.core.workspace import (
+    AVAILABLE_LUA_DIALECTS,
+    DEFAULT_LUA_DIALECT,
+    ProblemCategory,
+    ReferenceRole,
+    WorkspaceIndexService,
+    WorkspaceScopeOptions,
+    resolve_game_load_order,
+)
 
 
 def _build_sample_archive(tmp_path: Path) -> tuple[Path, bytes]:
@@ -312,3 +325,153 @@ def test_lotm_v080_overlay_and_diff_parity_contract(tmp_path: Path) -> None:
     finally:
         base_sess.close()
         target_sess.close()
+
+
+def test_lotm_v0100_ini_str_and_atomic_extract_parity_contract(
+    tmp_path: Path,
+) -> None:
+    # INI BOM, CRLF, native to_bytes(), allowed_child_specs, and validate_move.
+    ini_bytes = (
+        b"\xef\xbb\xbfObject HeroA\r\n"
+        b"    DisplayName = OBJECT:HeroA\r\n"
+        b"    Body = ActiveBody ModuleTag_01\r\n"
+        b"        MaxHealth = 500\r\n"
+        b"    End\r\n"
+        b"End\r\n"
+    )
+    ini_doc = IniDocumentSession.from_bytes("hero.ini", ini_bytes)
+    assert ini_doc.has_bom is True
+    assert ini_doc.line_ending == "\r\n"
+    serialized, warning = ini_doc.serialize_bytes()
+    assert warning is None
+    assert serialized.startswith(b"\xef\xbb\xbf")
+    assert b"\r\n" in serialized
+
+    validator = IniSchemaValidator()
+    specs = validator.allowed_child_specs(
+        ini_doc.delimiters,
+        ini_doc.active_group,
+        (0,),
+        ini_doc.tree_root,
+        start_level=ini_doc.start_level,
+    )
+    assert any(spec.delimiter == "Body" for spec in specs)
+    # Moving a node into itself must be rejected.
+    rejection = ini_doc.validate_move((0,), (0,), 0)
+    assert rejection is not None
+
+    # STR source_line, validate() duplicate diagnostics, and native to_bytes().
+    str_bytes = (
+        b'OBJECT:HeroA\r\n"Hero One"\r\nEnd\r\nOBJECT:HeroA\r\n"Hero Two"\r\nEnd\r\n'
+    )
+    str_doc = StrDocumentSession.from_bytes("mod.str", str_bytes)
+    assert str_doc.entries[0].source_line >= 1
+    assert str_doc.duplicate_keys() == ("OBJECT:HeroA",)
+    assert len(str_doc.diagnostics()) >= 1
+    str_out, str_warn = str_doc.serialize_bytes()
+    assert str_warn is None
+    assert b"OBJECT:HeroA" in str_out
+
+    # Atomic single-entry extraction overwrites an existing target cleanly.
+    archive_path, weapon_bytes = _build_sample_archive(tmp_path)
+    out_file = tmp_path / "existing_weapon.ini"
+    out_file.write_bytes(b"stale-content")
+    with BigArchiveSession(archive_path) as session:
+        written = session.extract_entry_to_file("data\\ini\\weapon.ini", out_file)
+    assert written == len(weapon_bytes)
+    assert out_file.read_bytes() == weapon_bytes
+
+
+def test_lotm_v0100_workspace_and_lua_dialect_contract(tmp_path: Path) -> None:
+    assert DEFAULT_LUA_DIALECT == "4.0"
+    assert any(version == DEFAULT_LUA_DIALECT for version, _ in AVAILABLE_LUA_DIALECTS)
+
+    mod_root = tmp_path / "contract_mod"
+    ini_dir = mod_root / "data" / "ini"
+    inc_dir = ini_dir / "inc"
+    str_dir = mod_root / "data" / "str"
+    inc_dir.mkdir(parents=True)
+    str_dir.mkdir(parents=True)
+
+    (inc_dir / "common.inc").write_text("#define HERO_COST 500\n", encoding="utf-8")
+    (ini_dir / "cmd.ini").write_text(
+        "CommandSet GoodCmd\n    1 = Command_Build\nEnd\n",
+        encoding="utf-8",
+    )
+    hero_path = ini_dir / "hero.ini"
+    hero_path.write_text(
+        '#include "inc/common.inc"\n'
+        "Object HeroA\n"
+        "    BuildCost = HERO_COST\n"
+        "    CommandSet = MissingCmd\n"
+        "    DisplayName = OBJECT:HeroA\n"
+        "End\n"
+        "Object HeroA\n"
+        "    BuildCost = 700\n"
+        "End\n",
+        encoding="utf-8",
+    )
+    (str_dir / "mod.str").write_text(
+        'OBJECT:HeroA\n    "Hero Alpha"\nEnd\n',
+        encoding="utf-8",
+    )
+    (mod_root / "extra.big").write_bytes(
+        pack_to_memory({"data/ini/extra.ini": b"Object ExtraUnit\nEnd\n"}),
+    )
+
+    service = WorkspaceIndexService()
+    handle = service.build_index(
+        mod_root,
+        scope=WorkspaceScopeOptions(
+            include_scripts=True,
+            include_archives=True,
+            lua_dialect=DEFAULT_LUA_DIALECT,
+        ),
+    )
+    try:
+        assert handle.lua_dialect == DEFAULT_LUA_DIALECT
+
+        snapshot = service.analyze(handle)
+        assert snapshot.count_for(ProblemCategory.MISSING_CONSTRUCT_REF) >= 1
+        assert snapshot.count_for(ProblemCategory.DUPLICATE_CONSTRUCT) >= 1
+        assert len(snapshot.symbols) >= 1
+
+        construct_trace = service.trace_construct(handle, "GoodCmd")
+        assert any(h.role is ReferenceRole.DEFINITION for h in construct_trace.hits)
+        str_trace = service.trace_str(handle, "OBJECT:HeroA")
+        assert any(h.role is ReferenceRole.DEFINITION for h in str_trace.hits)
+        inc_trace = service.trace_include(handle, "inc/common.inc", transitive=True)
+        assert len(inc_trace.hits) >= 1
+        def_trace = service.trace_define(handle, "HERO_COST")
+        assert any(h.role is ReferenceRole.REFERENCE for h in def_trace.hits)
+
+        fixed_hero = hero_path.read_text(encoding="utf-8").replace(
+            "MissingCmd",
+            "GoodCmd",
+        )
+        service.update_entry(handle, "data/ini/hero.ini", fixed_hero.encode("utf-8"))
+        updated_snapshot = service.analyze(handle)
+        assert updated_snapshot.count_for(ProblemCategory.MISSING_CONSTRUCT_REF) == 0
+
+        handle.release_documents()
+        assert handle.documents_released is True
+        with pytest.raises(WorkspaceError, match="released"):
+            service.update_entry(
+                handle, "data/ini/hero.ini", fixed_hero.encode("utf-8")
+            )
+    finally:
+        if not handle.documents_released:
+            handle.release_documents()
+
+    # Minimal game load-order resolution contract.
+    game_dir = tmp_path / "bfme_game"
+    game_dir.mkdir()
+    exe = game_dir / "lotrbfme2.exe"
+    exe.write_bytes(b"MZ")
+    base_big = game_dir / "INI.big"
+    base_big.write_bytes(pack_to_memory({"data/ini/a.ini": b"Object A\nEnd\n"}))
+    order = resolve_game_load_order([str(exe)])
+    assert order.base_game_dir == game_dir.resolve()
+    assert len(order.layers) >= 1
+    assert len(order.entries) >= 1
+    assert base_big.resolve() in order.archive_paths()

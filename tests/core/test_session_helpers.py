@@ -9,14 +9,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
-import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
-from lotm.big import BigArchiveError
+from lotm.big import BigArchiveError, BigCancelledError
 
 import lotm_forge.core.session as session_module
 from lotm_forge.core.errors import (
@@ -64,8 +63,8 @@ class _FakeNativeArchive:
         )
         self.extract_all_calls: list[tuple[Path, str, bool, bool]] = []
         self.read_entry_fn: Callable[[Any, int | None], bytes] | None = None
-        self.stream_entry_fn: (
-            Callable[[Any, Callable[[memoryview], bool | None]], None] | None
+        self.extract_entry_to_file_fn: (
+            Callable[[Any, Path, Callable[[Any], bool] | None, bool], int] | None
         ) = None
 
     def close(self) -> None:
@@ -104,13 +103,21 @@ class _FakeNativeArchive:
         assert self.read_entry_fn is not None
         return self.read_entry_fn(entry, max_bytes)
 
-    def stream_entry(
+    def extract_entry_to_file(
         self,
         entry: Any,
-        chunk_callback: Callable[[memoryview], bool | None],
-    ) -> None:
-        assert self.stream_entry_fn is not None
-        self.stream_entry_fn(entry, chunk_callback)
+        destination_file: Path,
+        *,
+        progress_callback: Callable[[Any], bool] | None = None,
+        atomic: bool = True,
+    ) -> int:
+        assert self.extract_entry_to_file_fn is not None
+        return self.extract_entry_to_file_fn(
+            entry,
+            destination_file,
+            progress_callback,
+            atomic,
+        )
 
 
 def _make_fake_session(
@@ -258,43 +265,83 @@ def test_read_preview_bounded_and_error_branches(
     assert captured_caps == [8]
 
 
-def test_extract_entry_zero_byte_fallback_and_temp_creation_error(
+def test_extract_entry_native_delegation_and_error_translation(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     session, fake = _make_fake_session(monkeypatch, tmp_path)
     fake.resolve_fn = lambda name: _FakeEntry(name=name, size=0)
-    fake.stream_entry_fn = lambda _entry, _cb: None
 
+    class _FakeReport:
+        def __init__(self, entry_name: str) -> None:
+            self.entry_name = entry_name
+            self.bytes_transferred = 0
+            self.file_size = 0
+            self.total_bytes_transferred = 0
+            self.total_archive_size = 0
+
+    atomic_flags: list[bool] = []
+
+    def _ok_extract(
+        entry: Any,
+        destination_file: Path,
+        progress_callback: Callable[[Any], bool] | None,
+        atomic: bool,
+    ) -> int:
+        atomic_flags.append(atomic)
+        if progress_callback is not None:
+            assert progress_callback(_FakeReport(entry.name)) is True
+        destination_file.write_bytes(b"")
+        return 0
+
+    fake.extract_entry_to_file_fn = _ok_extract
     events: list[ProgressInfo] = []
     out_file = tmp_path / "empty.txt"
 
-    def record_progress(info: ProgressInfo) -> bool:
+    def _record(info: ProgressInfo) -> bool:
         events.append(info)
         return True
 
     written = session.extract_entry_to_file(
         "empty.txt",
         out_file,
-        progress_callback=record_progress,
+        progress_callback=_record,
     )
     assert written == 0
     assert out_file.read_bytes() == b""
     assert len(events) == 1
+    assert atomic_flags == [True]
 
-    cancelled_out = tmp_path / "cancelled_empty.txt"
+    # Native BigCancelledError and callback-driven cancellation both translate cleanly.
+    def _cancel_extract(
+        entry: Any,
+        _destination_file: Path,
+        progress_callback: Callable[[Any], bool] | None,
+        _atomic: bool,
+    ) -> int:
+        if progress_callback is not None and not progress_callback(
+            _FakeReport(entry.name)
+        ):
+            raise BigCancelledError("cancelled")
+        return 0
+
+    fake.extract_entry_to_file_fn = _cancel_extract
     with pytest.raises(OperationCancelledError):
         session.extract_entry_to_file(
             "empty.txt",
-            cancelled_out,
+            tmp_path / "cancelled_empty.txt",
             progress_callback=lambda _info: False,
         )
-    assert not cancelled_out.exists()
 
-    def fail_tempfile(*_args: Any, **_kwargs: Any) -> Any:
+    def _fail_io(
+        _entry: Any,
+        _destination_file: Path,
+        _progress_callback: Callable[[Any], bool] | None,
+        _atomic: bool,
+    ) -> int:
         raise OSError("cannot create temp file")
 
-    monkeypatch.setattr(tempfile, "NamedTemporaryFile", fail_tempfile)
+    fake.extract_entry_to_file_fn = _fail_io
     with pytest.raises(ArchiveIOError):
         session.extract_entry_to_file("empty.txt", tmp_path / "never.txt")
 

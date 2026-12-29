@@ -9,7 +9,6 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 from __future__ import annotations
 
-import codecs
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal
@@ -394,106 +393,55 @@ class StrFormatOptionsSpec:
         )
 
 
-def detect_line_ending(raw_bytes: bytes, source_encoding: str) -> LineEnding:
+def normalize_line_ending(raw: str | None) -> LineEnding:
     """
-    Detect CRLF vs. LF line endings on decoded document text.
+    Coerce a native `source_line_ending` value to ``"\\r\\n"`` or ``"\\n"``.
 
-    Decodes `raw_bytes` using `source_encoding` with ``errors="replace"`` so
-    UTF-16LE/BE byte sequences such as ``b"\\r\\x00\\n\\x00"`` are preserved.
+    Parameters
+    ----------
+    raw : str | None
+        Native line-ending string returned by `lotm`.
+
+    Returns
+    -------
+    LineEnding
+        ``"\\r\\n"`` if `raw` equals ``"\\r\\n"``, otherwise ``"\\n"``.
+    """
+    return "\r\n" if raw == "\r\n" else "\n"
+
+
+def detect_baseline_line_ending(
+    raw_bytes: bytes,
+    fallback_encoding: str = "utf-8",
+) -> LineEnding:
+    """
+    Detect CRLF vs. LF on raw baseline bytes, sniffing Unicode BOM prefixes first.
 
     Parameters
     ----------
     raw_bytes : bytes
-        Raw source bytes read from disk or an archive.
-    source_encoding : str
-        Character encoding detected for `raw_bytes`.
+        Raw document bytes supplied as an updated baseline.
+    fallback_encoding : str, default="utf-8"
+        Codec used when `raw_bytes` does not carry a Unicode BOM prefix.
 
     Returns
     -------
     LineEnding
         ``"\\r\\n"`` if CRLF appears in decoded text, otherwise ``"\\n"``.
     """
-    encoding = source_encoding.strip() or "utf-8"
+    if raw_bytes.startswith(b"\xef\xbb\xbf"):
+        encoding = "utf-8-sig"
+    elif raw_bytes.startswith(b"\xff\xfe"):
+        encoding = "utf-16-le"
+    elif raw_bytes.startswith(b"\xfe\xff"):
+        encoding = "utf-16-be"
+    else:
+        encoding = fallback_encoding.strip() or "utf-8"
     try:
         decoded = raw_bytes.decode(encoding, errors="replace")
     except LookupError:
         decoded = raw_bytes.decode("utf-8", errors="replace")
     return "\r\n" if "\r\n" in decoded else "\n"
-
-
-def apply_line_ending(text: str, line_ending: LineEnding) -> str:
-    """
-    Normalize line endings in `text` to `line_ending` (``\\r\\n`` or ``\\n``).
-
-    Parameters
-    ----------
-    text : str
-        Serialized text with arbitrary line endings.
-    line_ending : LineEnding
-        Target line ending (``"\\r\\n"`` or ``"\\n"``).
-
-    Returns
-    -------
-    str
-        Text with normalized line endings.
-    """
-    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    if line_ending == "\r\n":
-        return normalized.replace("\n", "\r\n")
-    return normalized
-
-
-def encode_document_text(
-    text: str,
-    target_encoding: str,
-) -> tuple[bytes, str | None]:
-    """
-    Encode `text` using `target_encoding`, falling back to UTF-8 with warning.
-
-    Preserves BOM headers for ``utf-8-sig``, ``utf-16-le``, and ``utf-16-be``
-    (across all Python codec aliases) so `lotm` re-detects the original encoding
-    on subsequent opens.
-
-    Parameters
-    ----------
-    text : str
-        Rendered document text to encode.
-    target_encoding : str
-        Requested Python codec name or alias.
-
-    Returns
-    -------
-    tuple[bytes, str | None]
-        ``(encoded_bytes, warning_message)`` where `warning_message` is set
-        if a legacy codec could not represent all characters and fell back to
-        UTF-8.
-
-    Raises
-    ------
-    LookupError
-        If `target_encoding` is not a registered Python text codec.
-    """
-    requested = (target_encoding or "utf-8").strip() or "utf-8"
-    canonical = codecs.lookup(requested).name
-    if canonical == "utf-16-le":
-        return b"\xff\xfe" + text.encode("utf-16-le"), None
-    if canonical == "utf-16-be":
-        return b"\xfe\xff" + text.encode("utf-16-be"), None
-    if canonical == "utf-16":
-        return text.encode("utf-16"), None
-    if canonical == "utf-8":
-        return text.encode("utf-8"), None
-    if canonical == "utf-8-sig":
-        return text.encode("utf-8-sig"), None
-
-    try:
-        return text.encode(canonical), None
-    except UnicodeEncodeError as exc:
-        warning = (
-            f"Characters at position {exc.start} cannot be encoded in "
-            f"'{target_encoding}'; saved as UTF-8 instead."
-        )
-        return text.encode("utf-8"), warning
 
 
 __all__ = [
@@ -502,7 +450,6 @@ __all__ = [
     "IniFormatOptionsSpec",
     "LineEnding",
     "StrFormatOptionsSpec",
-    "apply_line_ending",
-    "detect_line_ending",
-    "encode_document_text",
+    "detect_baseline_line_ending",
+    "normalize_line_ending",
 ]
